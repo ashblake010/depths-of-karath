@@ -1,0 +1,236 @@
+// Run with node --test tests/realtime.test.cjs. Use the browser scripts directly.
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+
+function arena(classId='warrior') {
+  const storage=new Map();
+  const context=vm.createContext({
+    Renderer:{loaded:1,total:1},console,innerWidth:390,innerHeight:844,
+    localStorage:{
+      getItem:key=>storage.get(key), setItem:(key,val)=>storage.set(key,val),
+      removeItem:key=>storage.delete(key),
+    },
+  });
+  const scripts=['data/classes','data/items','data/enemies','data/bosses',
+    'src/sound','src/player','src/dungeon','src/combat','src/ui','src/game'];
+  for(const file of scripts) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file+'.js'),'utf8'),context);
+  }
+  const api=vm.runInContext('({Game,UI,Combat,Dungeon,Player,ENEMIES_DATA,BOSSES_DATA,ITEMS_DATA})',context);
+  const {Game,UI,Player}=api;
+  UI.sync=()=>{};
+  UI.knob={style:{}};
+  UI.overlay={style:{}};
+  Game.canvas={style:{}};
+  const grid=val=>Array.from({length:50},()=>Array(50).fill(val));
+  const p=Player.create(classId);
+  p.x=p.y=10;
+  const gs=Game.gs={player:p,scene:'dungeon',ui:{},floor:1,meta:{totalKills:0},
+    time:0,autosave:0,map:grid(1),revealed:grid(0),enemies:[],items:[]};
+  Game.ready();
+  function enemy(dx,dy,sprite='goblin') {
+    const data=[...api.ENEMIES_DATA,...api.BOSSES_DATA].find(e=>e.sprite===sprite);
+    const e={...data,maxHp:data.hp,isBoss:!!data.skills,x:p.x+dx,y:p.y+dy,alive:true};
+    gs.enemies.push(e);
+    return e;
+  }
+  function frames(n) {
+    for(let i=0;i<n && gs.scene==='dungeon';i++) Game.step(gs,1/60);
+  }
+  return {...api,gs,p,enemy,frames,storage};
+}
+
+test('idle player is pursued and struck, without an input event',()=>{
+  const {enemy,p,frames,gs}=arena();
+  const e=enemy(3,0);
+  frames(30);
+  assert.ok(e.x<13);
+  frames(64);
+  assert.ok(p.hp<p.maxHp);
+  assert.equal(gs.scene,'dungeon');
+});
+
+test('simultaneous held attack and movement kill once without a level-up interruption',()=>{
+  const {enemy,gs,UI,p,frames}=arena();
+  p.xp=25;
+  enemy(1,0,'rat');
+  UI.keys.add('attack');
+  UI.keys.add('right');
+  frames(60);
+  assert.equal(gs.meta.totalKills,1);
+  assert.equal(p.pendingPoints,3);
+  assert.ok(p.x>11);
+  assert.equal(gs.scene,'dungeon');
+  UI.reset();
+  const x=p.x;
+  frames(10);
+  assert.equal(p.x,x);
+});
+
+test('dash escapes a committed strike and stops before a solid wall',()=>{
+  const {enemy,Game,UI,gs,frames,p}=arena();
+  const e=enemy(-1,0);
+  gs.map[10][12]=2;
+  frames(2);
+  assert.equal(e.windup.x,10);
+  UI.keys.add('right');
+  Game.handleInput('dash');
+  frames(36);
+  assert.ok(p.x>11 && p.x<11.25);
+  assert.equal(p.hp,p.maxHp);
+  assert.ok(p.dashCd>0);
+});
+
+test('wall blocks sight, basic attacks and area damage',()=>{
+  const {enemy,gs,p,Game,frames}=arena('mage');
+  const e=enemy(2,0);
+  gs.map[10][11]=2;
+  Game.handleInput('skill');
+  Game.handleInput('attack');
+  frames(60);
+  assert.equal(p.skillCd,0);
+  assert.equal(e.hp,e.maxHp);
+  assert.equal(e.x,12);
+});
+
+test('each class has a timed skill, cooldown expires without attacking',()=>{
+  for(const key of ['warrior','mage','rogue']) {
+    const {enemy,Game,frames,p,gs}=arena(key);
+    const e=enemy(1,0);
+    frames(1);
+    Game.handleInput('skill');
+    assert.ok(p.skillCd>0);
+    if(key==='warrior') { frames(34); assert.equal(p.hp,p.maxHp); }
+    if(key==='rogue') { assert.ok(e.stun && p.critNext); assert.equal(e.windup,null); }
+    if(key==='mage') assert.equal(e.alive,false);
+    gs.enemies=[];
+    frames(361);
+    assert.equal(p.skillCd,0);
+  }
+});
+
+test('bag pauses an attack and resume restores the exact cooldown and position',()=>{
+  const {enemy,Game,p,gs,frames,UI}=arena();
+  const e=enemy(1,0);
+  frames(3);
+  const remaining=e.windup.time;
+  UI.keys.add('attack');
+  Game.pause();
+  frames(180);
+  assert.equal(e.windup.time,remaining);
+  assert.equal(UI.keys.size,0);
+  p.hp=4;
+  Game.loadGame();
+  assert.equal(gs.player.hp,85);
+  assert.equal(gs.enemies[0].windup.time,remaining);
+  frames(30);
+  assert.ok(gs.player.hp<85);
+});
+
+test('legacy saves transfer statuses and allocated health survives equipment changes',()=>{
+  const {Game,Player,storage,gs,frames,ITEMS_DATA}=arena();
+  Game.saveGame();
+  const save=JSON.parse(storage.get('dok_save'));
+  delete save.version;
+  delete save.player.bonusHp;
+  save.player.statusEffects={poison:{turns:2}};
+  save.player.tempBuffs={atk:5,def:0,atkTurns:2,defTurns:0};
+  storage.set('dok_save',JSON.stringify(save));
+  Game.loadGame();
+  frames(125);
+  const p=gs.player;
+  assert.equal(p.hp,77);
+  assert.equal(p.statusEffects.poison,undefined);
+  p.pendingPoints=1;
+  Player.allocPoint(p,'hp');
+  p.inventory.push(ITEMS_DATA[0]);
+  Player.equip(p,p.inventory[0]);
+  assert.equal(p.maxHp,95);
+  frames(125);
+  assert.equal(p.tempBuffs.atk,0);
+});
+
+test('bomb and smoke are consumed once, damage over time awards XP once',()=>{
+  const {enemy,Combat,gs,p,frames,ITEMS_DATA}=arena();
+  const e=enemy(1,0,'orc');
+  function use(effect) {
+    const item=ITEMS_DATA.find(it=>it.effect===effect);
+    p.inventory.push(item);
+    Combat.useItem(gs,item);
+    assert.equal(p.inventory.length,0);
+  }
+  use('flee');
+  assert.ok(e.stun);
+  use('bomb_30');
+  assert.equal(e.hp,5);
+  Combat.afflict(e,'burn');
+  frames(130);
+  assert.equal(p.xp,25);
+  assert.equal(gs.meta.totalKills,1);
+});
+
+test('boss guards stairs, changes phase, then allows descent or victory',()=>{
+  for(const floor of [5,10]) {
+    const {gs,p,enemy,frames,Combat,storage,Game}=arena();
+    gs.floor=floor;
+    gs.map[10][10]=3;
+    const e=enemy(1,0,floor===5?'colossus':'karath');
+    Game.saveGame();
+    frames(1);
+    assert.equal(gs.floor,floor);
+    assert.equal(gs.scene,'dungeon');
+    assert.notEqual(e.windup.name,'Dark Nova');
+    Combat.damageEnemy(gs,e,e.hp/2);
+    assert.ok(e.inPhase2);
+    Combat.damageEnemy(gs,e,e.hp);
+    frames(1);
+    if(floor===5) {
+      assert.equal(gs.floor,6);
+      assert.ok(gs.revealed[p.y][p.x]);
+    } else {
+      assert.equal(gs.scene,'victory');
+      assert.equal(storage.has('dok_save'),false);
+    }
+  }
+});
+
+test('death clears save and a later pagehide cannot resurrect it',()=>{
+  const {gs,p,enemy,frames,Game,storage}=arena();
+  p.hp=1;
+  enemy(1,0);
+  Game.saveGame();
+  frames(45);
+  Game.saveGame();
+  assert.equal(gs.scene,'gameOver');
+  assert.equal(storage.has('dok_save'),false);
+});
+
+test('drop frees a slot in a full bag, and map pauses and resumes cleanly',()=>{
+  const {Game,ITEMS_DATA,p,gs,frames}=arena();
+  p.inventory=Array(15).fill(ITEMS_DATA[0]);
+  Game.pause();
+  Game.handleTap(33,166);
+  Game.handleTap(264,816);
+  assert.equal(p.inventory.length,14);
+  assert.equal(gs.items[0].picked,false);
+  Game.resume();
+  Game.handleInput('map');
+  frames(60);
+  assert.equal(gs.time,0);
+  Game.handleInput('map');
+  assert.equal(gs.scene,'dungeon');
+});
+
+test('pursuit finds a path around a blind corner',()=>{
+  const {gs,enemy,Dungeon,frames,p}=arena();
+  const e=enemy(4,0);
+  e.spotted=true;
+  for(let y=9;y<12;y++) gs.map[y][12]=2;
+  gs.tileX=null;
+  Dungeon.explore(gs);
+  frames(330);
+  assert.ok(p.hp<p.maxHp);
+});

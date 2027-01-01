@@ -30,7 +30,7 @@ const ITEMS_DATA=[
   {id:'r02',name:'Ring of Strength',  type:'ring',rarity:0,minFloor:2, atk:2, icon:'ring',effect:null,        desc:'+2 ATK.'},
   {id:'r03',name:'Ring of Protection',type:'ring',rarity:1,minFloor:3, def:2, icon:'ring',effect:null,        desc:'+2 DEF.'},
   {id:'r04',name:"Berserker's Ring",  type:'ring',rarity:1,minFloor:4, atk:4, def:-1,icon:'ring',effect:null, desc:'+4 ATK, -1 DEF. Risk it.'},
-  {id:'r05',name:'Ring of Regeneration',type:'ring',rarity:2,minFloor:5,hp:25,icon:'ring',effect:'regen',     desc:'+25 HP, regenerate 1 HP/turn.'},
+  {id:'r05',name:'Ring of Regeneration',type:'ring',rarity:2,minFloor:5,hp:25,icon:'ring',effect:'regen',     desc:'+25 HP, regenerate 1 HP/second.'},
   {id:'r06',name:'Curse Ward',        type:'ring',rarity:2,minFloor:5, icon:'ring',effect:'curse_immune',     desc:'Immune to curse effect.'},
   {id:'r07',name:'Ring of Karath',    type:'ring',rarity:4,minFloor:9, atk:5,def:5,hp:30,icon:'ring',effect:null,desc:'The dark lord\'s own signet.'},
 
@@ -40,10 +40,10 @@ const ITEMS_DATA=[
   {id:'c03',name:'Full Restore',     type:'consumable',rarity:2,minFloor:5, icon:'potion',effect:'heal_full', desc:'Fully restores HP.'},
   {id:'c04',name:'Antidote',         type:'consumable',rarity:0,minFloor:2, icon:'potion',effect:'cure_poison',desc:'Cures poison immediately.'},
   {id:'c05',name:'Clarity Scroll',   type:'consumable',rarity:1,minFloor:3, icon:'scroll',effect:'reset_skill',desc:'Resets your class skill cooldown.'},
-  {id:'c06',name:'Bomb',             type:'consumable',rarity:1,minFloor:3, icon:'bomb',  effect:'bomb_30',   desc:'Deals 30 damage. Ignores DEF.'},
-  {id:'c07',name:'Smoke Canister',   type:'consumable',rarity:1,minFloor:4, icon:'bomb',  effect:'flee',      desc:'Escape from combat instantly.'},
-  {id:'c08',name:'Blessing Scroll',  type:'consumable',rarity:2,minFloor:5, icon:'scroll',effect:'buff_atk',  desc:'+5 ATK for 3 combat turns.'},
-  {id:'c09',name:'Shield Scroll',    type:'consumable',rarity:2,minFloor:5, icon:'scroll',effect:'buff_def',  desc:'+5 DEF for 3 combat turns.'},
+  {id:'c06',name:'Bomb',             type:'consumable',rarity:1,minFloor:3, icon:'bomb',  effect:'bomb_30',   desc:'Blast nearby foes for 30 damage.'},
+  {id:'c07',name:'Smoke Canister',   type:'consumable',rarity:1,minFloor:4, icon:'bomb',  effect:'flee',      desc:'Stun nearby enemies for 2 seconds.'},
+  {id:'c08',name:'Blessing Scroll',  type:'consumable',rarity:2,minFloor:5, icon:'scroll',effect:'buff_atk',  desc:'+5 ATK for 8 seconds.'},
+  {id:'c09',name:'Shield Scroll',    type:'consumable',rarity:2,minFloor:5, icon:'scroll',effect:'buff_def',  desc:'+5 DEF for 8 seconds.'},
   {id:'c10',name:'Soul Shard',       type:'consumable',rarity:3,minFloor:6, icon:'scroll',effect:'xp_50',     desc:'Contains 50 XP worth of essence.'},
 ];
 

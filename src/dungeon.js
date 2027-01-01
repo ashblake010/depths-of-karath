@@ -23,18 +23,11 @@ const Dungeon = {
     }
 
     function carveCorridor(x0, y0, x1, y1) {
-      // L-shaped corridor, widen by 1 for a less claustrophobic feel
-      const midX = x0, midY = y1;
-      for(let x = Math.min(x0, midX); x <= Math.max(x0, midX); x++) {
-        map[y0][x] = T.FLOOR;
-        if(y0 > 0)  map[y0-1][x] = map[y0-1][x] === T.WALL ? T.FLOOR : map[y0-1][x];
-      }
-      for(let y = Math.min(y0, midY); y <= Math.max(y0, midY); y++) {
-        map[y][midX] = T.FLOOR;
-      }
-      for(let x = Math.min(midX, x1); x <= Math.max(midX, x1); x++) {
-        map[y1][x] = T.FLOOR;
-      }
+      // Leave space to pass a foe or sidestep a strike in corridors.
+      for(let y = Math.min(y0,y1); y <= Math.max(y0,y1); y++)
+        map[y][x0] = map[y][x0+1] = T.FLOOR;
+      for(let x = Math.min(x0,x1); x <= Math.max(x0,x1); x++)
+        map[y1][x] = map[y1+1][x] = T.FLOOR;
     }
 
     function roomsOverlap(a, b, pad = 2) {
@@ -121,7 +114,7 @@ const Dungeon = {
         // Offset enemy from room center
         const ex = room.cx + (i === 0 ? 0 : Math.floor(Math.random()*3)-1);
         const ey = room.cy + (i === 0 ? 0 : Math.floor(Math.random()*3)-1);
-        if(map[ey]?.[ex] !== T.FLOOR) continue;
+        if(map[ey]?.[ex] !== T.FLOOR || enemies.some(e => e.x === ex && e.y === ey)) continue;
         enemies.push({
           ...data,
           hp: Math.floor(data.hp * scale), maxHp: Math.floor(data.hp * scale),
@@ -130,8 +123,6 @@ const Dungeon = {
           alive: true, id: 'e_' + Date.now() + '_' + Math.random(),
           isBoss: false,
           spotted: false,
-          // Render lerp position (pixels)
-          rx: ex * 28, ry: ey * 28,
         });
       }
     }
@@ -144,7 +135,6 @@ const Dungeon = {
         alive: true, id: 'boss_' + bossData.id,
         isBoss: true, inPhase2: false,
         spotted: false,
-        rx: bossRoom.cx * 28, ry: bossRoom.cy * 28,
       });
     }
     return enemies;
@@ -196,40 +186,82 @@ const Dungeon = {
     }
   },
 
-  isBlocked(map, enemies, x, y) {
-    if(x < 0 || y < 0 || x >= 50 || y >= 50) return true;
-    if(map[y][x] === T.WALL || map[y][x] === T.VOID) return true;
-    if(enemies.find(e => e.alive && e.x === x && e.y === y)) return true;
-    return false;
+  // Positions are in tiles. Integer coordinates denote tile centers.
+  walkable(map,x,y) {
+    const tile = map[Math.round(y)]?.[Math.round(x)];
+    return tile === T.FLOOR || tile === T.STAIRS;
   },
 
-  getEnemyAt(enemies, x, y) {
-    return enemies.find(e => e.alive && e.x === x && e.y === y) || null;
+  fits(map,x,y,r = 0.26) {
+    return Dungeon.walkable(map,x-r,y-r) && Dungeon.walkable(map,x+r,y-r)
+        && Dungeon.walkable(map,x-r,y+r) && Dungeon.walkable(map,x+r,y+r);
   },
 
-  getItemAt(items, x, y) {
-    return items.find(i => !i.picked && i.x === x && i.y === y) || null;
-  },
-
-  // Enemy AI: move one step toward player if spotted
-  stepEnemyAI(enemy, player, map, allEnemies) {
-    if(!enemy.alive || !enemy.spotted) return false;
-    const dx = player.x - enemy.x, dy = player.y - enemy.y;
-    if(dx === 0 && dy === 0) return false;
-
-    // Build candidate moves ordered by distance reduction
-    const sdx = Math.sign(dx), sdy = Math.sign(dy);
-    const moves = [];
-    if(sdx !== 0 && sdy !== 0) moves.push([sdx, sdy], [sdx, 0], [0, sdy]);
-    else if(sdx !== 0)          moves.push([sdx, 0], [0, 1], [0, -1]);
-    else                         moves.push([0, sdy], [1, 0], [-1, 0]);
-
-    for(const [mx, my] of moves) {
-      const nx = enemy.x + mx, ny = enemy.y + my;
-      // Allow moving onto player's tile (triggers combat in game.js)
-      if(nx === player.x && ny === player.y) { enemy.x = nx; enemy.y = ny; return true; }
-      if(!Dungeon.isBlocked(map, allEnemies, nx, ny)) { enemy.x = nx; enemy.y = ny; return true; }
+  clearPath(map,a,b,r = 0.02) {
+    const steps = Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)*6);
+    for(let i=1; i<=steps; i++) {
+      if(!Dungeon.fits(map,a.x+(b.x-a.x)*i/steps,a.y+(b.y-a.y)*i/steps,r)) return false;
     }
-    return false;
+    return true;
+  },
+
+  move(gs, actor, dx, dy, dash = false) {
+    // Resolve axes separately so holding a diagonal slides along walls.
+    const canMove = (x,y) => {
+      if(!Dungeon.fits(gs.map,x,y)) return false;
+      if(dash) return true;
+      const blocked = a => {
+        if(a === actor || !a.alive && a !== gs.player) return false;
+        const d2 = (a.x-x)**2 + (a.y-y)**2;
+        return d2 < 0.68**2 && d2 < (a.x-actor.x)**2 + (a.y-actor.y)**2;
+      };
+      return !blocked(gs.player) && !gs.enemies.some(blocked);
+    };
+    if(dx && canMove(actor.x+dx,actor.y)) actor.x+=dx;
+    if(dy && canMove(actor.x,actor.y+dy)) actor.y+=dy;
+  },
+
+  // All pursuers share a reverse breadth-first search, rebuilt on tile changes.
+  explore(gs) {
+    const x = Math.round(gs.player.x), y = Math.round(gs.player.y);
+    if(gs.tileX === x && gs.tileY === y) return false;
+    gs.tileX=x; gs.tileY=y;
+    Dungeon.updateVision(gs.map,gs.revealed,x,y);
+    const width = Dungeon.MAP_W;
+    const start = y*width+x;
+    const queue = [start];
+    const distance = gs.distance ??= new Int16Array(width*Dungeon.MAP_H);
+    distance.fill(-1);
+    distance[start]=0;
+    for(let i=0;i<queue.length;i++) {
+      const cell = queue[i];
+      if(distance[cell]>=15) continue;
+      for(const n of [cell-1,cell+1,cell-width,cell+width]) {
+        if(distance[n] !== -1 || !Dungeon.walkable(gs.map,n%width,Math.floor(n/width))) continue;
+        distance[n]=distance[cell]+1;
+        queue.push(n);
+      }
+    }
+    return true;
+  },
+
+  chase(gs,e,speed) {
+    let goal = gs.player;
+    if(!Dungeon.clearPath(gs.map,e,goal,0.26)) {
+      const x=Math.round(e.x), y=Math.round(e.y);
+      const index=y*Dungeon.MAP_W+x;
+      goal={x,y};
+      for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+        const next={x:x+dx,y:y+dy};
+        const cost=gs.distance[index+dy*Dungeon.MAP_W+dx];
+        if(cost>=0 && cost<gs.distance[index] && Dungeon.clearPath(gs.map,e,next,0.26)) {
+          goal=next;
+          break;
+        }
+      }
+    }
+    const dx=goal.x-e.x, dy=goal.y-e.y;
+    const factor=speed/Math.max(speed,Math.hypot(dx,dy));
+    Dungeon.move(gs,e,dx*factor,dy*factor);
   },
 };

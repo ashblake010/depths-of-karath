@@ -3,13 +3,16 @@ const Renderer = {
   IMGS: {}, loaded: 0, total: 27,
   canvas: null, ctx: null,
 
-  loadSprites(onDone) {
+  loadSprites() {
     const all = { ...PLAYER_SPRITES, ...ENEMY_SPRITES, ...BOSS_SPRITES, ...ITEM_SPRITES, ...TILE_SPRITES };
     Renderer.total = Object.keys(all).length;
     for(const [k, b64] of Object.entries(all)) {
       const img = new Image();
-      img.onload  = () => { Renderer.loaded++; if(Renderer.loaded >= Renderer.total) onDone(); };
-      img.onerror = () => { Renderer.loaded++; if(Renderer.loaded >= Renderer.total) onDone(); };
+      img.onload  = () => {
+        if(!(k in TILE_SPRITES)) Renderer.IMGS[k]=Renderer.cutout(img);
+        Renderer.loaded++;
+      };
+      img.onerror = () => { Renderer.loaded++; };
       img.src = 'data:image/png;base64,' + b64;
       Renderer.IMGS[k] = img;
     }
@@ -45,10 +48,10 @@ const Renderer = {
   },
 
   // ── Sprite drawing with pixel-perfect rendering ───────────────────────────
-  drawSprite(key, dx, dy, dw, dh, flashColor = null, flashAlpha = 0, glowColor = null) {
+  drawSprite(key, dx, dy, dw, dh, flashAlpha = 0, glowColor = null) {
     const { ctx } = Renderer;
     const img = Renderer.IMGS[key];
-    if(!img) return;
+    if(!img || !img.width) return;
     ctx.imageSmoothingEnabled = false;
 
     // Glow/shadow under sprite
@@ -60,290 +63,299 @@ const Renderer = {
     ctx.drawImage(img, dx, dy, dw, dh);
     ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0;
 
-    // Hit flash overlay
-    if(flashColor && flashAlpha > 0) {
-      ctx.globalCompositeOperation = 'source-atop';
+    if(flashAlpha>0) {
       ctx.save();
-      ctx.beginPath(); ctx.rect(dx, dy, dw, dh); ctx.clip();
-      ctx.drawImage(img, dx, dy, dw, dh);
-      ctx.globalAlpha = flashAlpha;
-      ctx.fillStyle   = flashColor;
-      ctx.fillRect(dx, dy, dw, dh);
+      ctx.globalCompositeOperation='lighter';
+      ctx.globalAlpha=flashAlpha;
+      ctx.drawImage(img,dx,dy,dw,dh);
       ctx.restore();
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = 1;
     }
   },
 
-  // ── Title Screen ───────────────────────────────────────────────────────────
+  // Fade the near-black matte around the original sprite artwork once at load.
+  cutout(img) {
+    const sprite=document.createElement('canvas');
+    sprite.width=img.width; sprite.height=img.height;
+    const ctx=sprite.getContext('2d');
+    ctx.drawImage(img,0,0);
+    const pixels=ctx.getImageData(0,0,img.width,img.height);
+    const d=pixels.data;
+    for(let i=0;i<d.length;i+=4) {
+      const light=Math.max(d[i],d[i+1],d[i+2]);
+      d[i+3]*=Math.min(1,Math.max(0,(light-12)/16));
+      d[i]*=1.38; d[i+1]*=1.38; d[i+2]*=1.38;
+    }
+    ctx.putImageData(pixels,0,0);
+    return sprite;
+  },
+
+  heading(text,x,y,size,color='#ffe6b4',face='serif') {
+    const {ctx}=Renderer;
+    ctx.textAlign='center';
+    ctx.fillStyle=color;
+    ctx.font='bold '+size+'px '+face;
+    ctx.fillText(text,x,y);
+    ctx.textAlign='left';
+  },
+
+  glow(x,y,r,color) {
+    const {ctx}=Renderer;
+    const g=ctx.createRadialGradient(x,y,0,x,y,r);
+    g.addColorStop(0,color); g.addColorStop(1,'transparent');
+    ctx.fillStyle=g; ctx.fillRect(x-r,y-r,r*2,r*2);
+  },
+
   drawTitle(gs) {
-    const { canvas } = Renderer;
-    const W = canvas.width, H = canvas.height;
-    Renderer.clear('#050008');
-    const g = Renderer.ctx.createRadialGradient(W/2, H*0.4, 10, W/2, H*0.4, W*0.65);
-    g.addColorStop(0, '#1a0030'); g.addColorStop(1, '#000');
-    Renderer.ctx.fillStyle = g; Renderer.ctx.fillRect(0, 0, W, H);
-
-    Renderer.text('DEPTHS OF',  W/2, H*0.23, 20, '#c88', 'center');
-    Renderer.text('KARATH',     W/2, H*0.33, 40, '#e44', 'center');
-    Renderer.text('The Undying',W/2, H*0.42, 13, '#a66', 'center');
-
-    Renderer.drawSprite('karath', W/2-44, H*0.46, 88, 88, null, 0, '#a00');
-
-    Renderer.roundRect(W/2-72, H*0.71, 144, 40, 8, '#4a0000');
-    Renderer.text('NEW GAME', W/2, H*0.71+26, 16, '#fa8', 'center');
-
-    if(gs.hasSave) {
-      Renderer.roundRect(W/2-72, H*0.79, 144, 40, 8, '#001430');
-      Renderer.text('CONTINUE',  W/2, H*0.79+26, 16, '#8cf', 'center');
-    }
-
-    // Meta stats
-    if(gs.meta.runsPlayed > 0 || gs.meta.bestFloor > 0) {
-      Renderer.text(`Best: Floor ${gs.meta.bestFloor}  Kills: ${gs.meta.totalKills}`, W/2, H*0.94, 10, '#444', 'center');
-    }
-  },
-
-  // ── Class Select ──────────────────────────────────────────────────────────
-  drawClassSelect() {
-    const { canvas, ctx } = Renderer;
-    const W = canvas.width, H = canvas.height;
-    Renderer.clear('#080012');
-    Renderer.text('CHOOSE YOUR CLASS', W/2, 38, 16, '#e88', 'center');
-
-    const clsKeys = ['warrior', 'rogue', 'mage'];
-    const bw = W * 0.88, bh = H * 0.21;
-    const startY = H * 0.12;
-    clsKeys.forEach((k, i) => {
-      const cls = CLASSES[k];
-      const by = startY + i * (bh + 14);
-      const bx = (W - bw) / 2;
-      Renderer.roundRect(bx, by, bw, bh, 10, '#14001e');
-      ctx.strokeStyle = '#7030b0'; ctx.lineWidth = 1;
-      ctx.strokeRect(bx+0.5, by+0.5, bw-1, bh-1);
-      const sh = bh - 16;
-      Renderer.drawSprite(k, bx+8, by+8, sh, sh, null, 0, '#6020a0');
-      const tx = bx + sh + 14;
-      Renderer.text(cls.name,     tx, by+22, 18, '#eee');
-      Renderer.text(cls.desc,     tx, by+40, 11, '#999');
-      Renderer.text(`HP:${cls.baseHp}  ATK:${cls.baseAtk}  DEF:${cls.baseDef}`, tx, by+58, 12, '#8cf');
-      Renderer.text(`[${cls.skill.name}]`, tx, by+76, 11, '#fc8');
-      Renderer.text(cls.skill.desc, tx, by+90, 10, '#aaa');
-    });
-  },
-
-  // ── HUD (dungeon top strip) ────────────────────────────────────────────────
-  drawHUD(gs) {
-    const { canvas } = Renderer;
-    const W = canvas.width;
-    const p = gs.player;
-    Renderer.rect(0, 0, W, 50, '#07000e');
-
-    // HP bar with flash
-    const hpColor = gs.playerHitFlash > 0 ? '#f44' : '#4c4';
-    Renderer.bar(8, 6, W-16, 13, p.hp, p.maxHp, hpColor, '#1a0');
-    Renderer.text(`HP ${p.hp}/${p.maxHp}`, W/2, 17, 10, '#cff', 'center');
-
-    // XP bar
-    Renderer.bar(8, 22, W-16, 7, p.xp, p.xpNext, '#66f', '#111');
-
-    // Stats
-    const buffAtkTxt = gs.player.tempBuffs?.atk > 0 ? ` (+${gs.player.tempBuffs.atk})` : '';
-    Renderer.text(
-      `FL:${gs.floor}  LV:${p.level}  ATK:${Player.getEffectiveAtk(p)}${buffAtkTxt}  DEF:${Player.getEffectiveDef(p)}`,
-      W/2, 40, 10, '#8af', 'center'
-    );
-
-    // Status effect dots
-    const se = p.statusEffects || {};
-    let ox = 8;
-    if(se.poison) { Renderer.ctx.fillStyle='#4f4'; Renderer.ctx.fillRect(ox,44,8,5); ox+=11; }
-    if(se.burn)   { Renderer.ctx.fillStyle='#f84'; Renderer.ctx.fillRect(ox,44,8,5); ox+=11; }
-    if(se.curse)  { Renderer.ctx.fillStyle='#b4f'; Renderer.ctx.fillRect(ox,44,8,5); ox+=11; }
-  },
-
-  // ── Dungeon View ──────────────────────────────────────────────────────────
-  drawDungeon(gs) {
-    const { canvas, ctx } = Renderer;
-    const W = canvas.width, H = canvas.height;
-    const VIEW = 13;
-    Renderer.clear('#000');
-    Renderer.drawHUD(gs);
-
-    const HUD_H = 50;
-    const mapSize = VIEW * TS;
-    const mapLeft = Math.floor((W - mapSize) / 2);
-    const mapTop  = HUD_H;
-
-    const { player: p, map, revealed, enemies, items } = gs;
-    const camX = Math.max(0, Math.min(50-VIEW, p.x - Math.floor(VIEW/2)));
-    const camY = Math.max(0, Math.min(50-VIEW, p.y - Math.floor(VIEW/2)));
-
+    const {canvas,ctx}=Renderer, W=canvas.width,H=canvas.height;
+    const mid=W/2,t=performance.now()/1000;
+    const size=Math.min(W*0.52,H*0.31), base=H*0.615;
+    Renderer.clear('#0b0913');
+    Renderer.glow(mid,H*0.4,H*0.62,'#392443');
+    // Broken arch, sconces and rising embers around Karath.
     ctx.save();
+    ctx.translate(mid,base);
+    ctx.scale(size/200,size/200);
+    for(let i=0;i<18;i++) {
+      const a=i*Math.PI/18;
+      ctx.save(); ctx.translate(0,-80); ctx.rotate(-a);
+      Renderer.rect(116,-19,38,18,i%3?'#33283b':'#3a2b40');
+      Renderer.rect(116,-19,3,18,'#a05647');
+      ctx.restore();
+    }
+    for(const side of [-1,1]) {
+      ctx.save(); ctx.scale(side,1);
+      for(let i=0;i<6;i++) {
+        Renderer.rect(115,-80+i*16,39,15,i%2?'#37293a':'#2e2231');
+        Renderer.rect(115,-80+i*16,3,15,'#9b5339');
+      }
+      Renderer.rect(103,-48,32,6,'#995135');
+      Renderer.rect(110,-42,18,6,'#5a3430');
+      Renderer.glow(119,-62,74,'#ff652595');
+      for(let i=0;i<6;i++) Renderer.rect(108+i*2+Math.sin(t*6+i)*2,-53-i*4,
+        22-i*3,6,i<3?'#ffe386':'#ff7739');
+      ctx.restore();
+    }
+    Renderer.glow(0,-73,136,'#b63538');
+    for(let i=0;i<3;i++) Renderer.rect(-150+i*19,16-i*7,300-i*38,6,['#221a29','#392739','#674039'][i]);
+    Renderer.drawSprite('karath',-100,-194+Math.sin(t*2)*3,200,200,0,'#b9453a');
+    for(let i=0;i<38;i++) {
+      const f=(i*0.367+t*0.16)%1;
+      Renderer.rect(Math.sin(i*43)*165+Math.cos(t+i)*5,10-f*225,2,3,'#ffae57',1-f);
+    }
+    ctx.restore();
+    Renderer.heading('D E P T H S   O F',mid,H*0.105,15,'#d3a877','monospace');
+    const sizeTitle=Math.min(W*0.183,H*0.11);
+    Renderer.heading('KARATH',mid,H*0.222+4,sizeTitle,'#863b31');
+    Renderer.heading('KARATH',mid,H*0.222,sizeTitle);
+    Renderer.roundRect(mid-104,H*0.69,208,48,5,'#f1bf78');
+    Renderer.heading('NEW RUN',mid,H*0.69+30,16,'#2c1920','monospace');
+    if(gs.hasSave) {
+      Renderer.roundRect(mid-104,H*0.69+58,208,44,5,'#32283e');
+      Renderer.heading('CONTINUE',mid,H*0.69+85,15,'#fff1d9','monospace');
+    }
+    const info=gs.meta.runsPlayed ? 'BEST FLOOR  '+gs.meta.bestFloor+'    /    KILLS  '+gs.meta.totalKills :
+      '10 FLOORS   /   2 BOSSES';
+    Renderer.text(info,mid,H*0.95,12,'#ba9daa','center');
+  },
+
+  classRects() {
+    const H=Renderer.canvas.height, height=Math.min(178,(H-154)/3);
+    return Object.keys(CLASSES).map((key,i)=>({key,height,top:(H-height*3-24)/2+8+i*(height+12)}));
+  },
+
+  drawClassSelect() {
+    const {canvas}=Renderer,W=canvas.width,H=canvas.height;
+    Renderer.clear('#0e0c18');
+    const cards=Renderer.classRects();
+    Renderer.heading('Choose your class',W/2,cards[0].top-30,26);
+    cards.forEach(({key,top,height},i)=>{
+      const cls=CLASSES[key], color=['#ffbf82','#d5a7ff','#98e5ff'][i];
+      const size=Math.min(height-14,W*0.31), x=22+size, mid=top+height/2;
+      Renderer.roundRect(16,top,W-32,height,8,'#211d30');
+      Renderer.rect(16,top+8,3,height-16,color);
+      Renderer.glow(20+size/2,mid,size*0.62,color+'42');
+      Renderer.drawSprite(key,20,mid-size/2,size,size);
+      Renderer.text(cls.name,x,mid-31,18,color);
+      Renderer.text(cls.desc,x,mid-13,12,'#faf0ec');
+      Renderer.text('HP '+cls.baseHp+'  ATK '+cls.baseAtk+'  DEF '+cls.baseDef,x,mid+5,11,'#b2a9c3');
+      Renderer.text(cls.skill.name+'  /  '+cls.skill.cd+'s',x,mid+26,12,color);
+      Renderer.text(cls.skill.desc,x,mid+42,11,'#f2dfe4');
+    });
+    Renderer.text('‹  BACK',W/2,H-24,14,'#e3c591','center');
+  },
+
+  drawHUD(gs) {
+    const {canvas,ctx}=Renderer, W=canvas.width, p=gs.player;
+    Renderer.rect(0,0,W,73,'#141220');
+    Renderer.rect(0,72,W,1,'#4d3d51');
+    Renderer.drawSprite(p.classId,6,9,50,50);
+    Renderer.text('LV '+p.level+'  '+p.name,60,22,12,'#ffe2b4');
+    Renderer.text(p.hp+' / '+p.maxHp, W-76,22,12,'#ffd8d8','right');
+    Renderer.bar(60,29,W-136,9,p.hp,p.maxHp,p.flash?'#ffd6c9':'#ed6464','#492837');
+    Renderer.bar(60,42,W-136,4,p.xp,p.xpNext,'#70d4d2','#2c3c4a');
+    Renderer.text('FLOOR '+gs.floor+'   ATK '+Player.getEffectiveAtk(p)+'   DEF '+Player.getEffectiveDef(p),
+      60,62,11,'#c3b9d4');
+    const boss=gs.enemies.find(e=>e.isBoss && e.spotted && e.alive);
+    if(boss) {
+      const y=W<396 && gs.player.pendingPoints?133:92;
+      Renderer.rect(W/2-119,y-14,238,30,'#130e19',0.94);
+      Renderer.text(boss.windup?.name || boss.name+(boss.inPhase2?' II':''),W/2,y,12,'#ffcb9a','center');
+      Renderer.bar(W/2-110,y+6,220,5,boss.hp,boss.maxHp,'#f37557','#491b2a');
+    }
+    const statuses=Object.keys(p.statusEffects);
+    if(p.guard>0) statuses.push('guard');
+    if(p.critNext) statuses.push('crit');
+    if(statuses.length) {
+      ctx.save();
+      ctx.shadowBlur=3; ctx.shadowColor='#000';
+      Renderer.heading(statuses.join(' ').toUpperCase(),W/2,gs.centerY-34,11,'#bafaca','monospace');
+      ctx.restore();
+    }
+  },
+
+  circle(x,y,r,color,width=2,portion=1,fill=null) {
+    const {ctx}=Renderer;
     ctx.beginPath();
-    ctx.rect(mapLeft, mapTop, mapSize, mapSize);
-    ctx.clip();
+    ctx.arc(x,y,r,-Math.PI/2,2*Math.PI*portion-Math.PI/2);
+    if(fill) { ctx.fillStyle=fill; ctx.fill(); }
+    ctx.strokeStyle=color; ctx.lineWidth=width; ctx.stroke();
+  },
 
-    // ── Draw tiles with torch lighting ─────────────────────────
-    for(let ty = 0; ty < VIEW; ty++) {
-      for(let tx = 0; tx < VIEW; tx++) {
-        const mx = camX + tx, my = camY + ty;
-        if(mx < 0 || my < 0 || mx >= 50 || my >= 50) continue;
-        if(!revealed[my][mx]) continue;
-
-        const tile = map[my][mx];
-        const dist = Math.sqrt((mx-p.x)**2 + (my-p.y)**2);
-        const px   = mapLeft + tx * TS, py = mapTop + ty * TS;
-
-        // Torch light: full bright within vision, dim beyond
-        let light;
-        if(dist <= 1.5)           light = 1.0;
-        else if(dist <= Dungeon.VISION) light = 0.55 + 0.45 * (1 - dist / Dungeon.VISION);
-        else                      light = 0.18;
-
-        ctx.globalAlpha = light;
-        ctx.imageSmoothingEnabled = false;
-        if(tile === T.WALL) {
-          ctx.drawImage(Renderer.IMGS.wall, px, py, TS, TS);
-        } else if(tile === T.FLOOR || tile === T.STAIRS) {
-          ctx.drawImage(Renderer.IMGS.floor, px, py, TS, TS);
-          if(tile === T.STAIRS) {
-            ctx.globalAlpha = light * 1.2;
-            ctx.drawImage(Renderer.IMGS.stairs, px, py, TS, TS);
+  drawDungeon(gs) {
+    const {canvas,ctx}=Renderer, W=canvas.width,H=canvas.height;
+    const {player:p,map,revealed,enemies,items}=gs;
+    const compact=H<=520;
+    const panel=compact?0:Math.min(194,Math.max(160,H*0.235));
+    const bottom=H-panel, cy=gs.centerY=Math.round((73+bottom)/2);
+    const tile=Math.round(Math.min(54,W/10.5,(bottom-73)/8.3));
+    const ox=Math.round(W/2-p.x*tile), oy=Math.round(cy-p.y*tile);
+    const sx=a=>Math.round(ox+a.x*tile), sy=a=>Math.round(oy+a.y*tile);
+    Renderer.clear('#090a13');
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0,73,W,bottom-73); ctx.clip();
+    ctx.imageSmoothingEnabled=false;
+    for(let y=Math.max(0,Math.floor((73-oy)/tile));y<=Math.min(49,Math.ceil((bottom-oy)/tile));y++) {
+      for(let x=Math.max(0,Math.floor(-ox/tile));x<=Math.min(49,Math.ceil((W-ox)/tile));x++) {
+        if(!revealed[y][x]) continue;
+        const left=Math.round(ox+(x-0.5)*tile), top=Math.round(oy+(y-0.5)*tile);
+        const dist=Math.hypot(x-p.x,y-p.y);
+        const light=Math.max(0.17,1-dist/8);
+        if(map[y][x]===T.WALL) {
+          if(!Dungeon.walkable(map,x+1,y) && !Dungeon.walkable(map,x-1,y) &&
+             !Dungeon.walkable(map,x,y-1) && !Dungeon.walkable(map,x,y+1)) continue;
+          ctx.globalAlpha=light;
+          ctx.drawImage(Renderer.IMGS.wall,left,top,tile,tile);
+          Renderer.rect(left,top,tile,3,'#938498',light);
+          Renderer.rect(left,top+tile-5,tile,5,'#000',0.5);
+          if((x*7+y*11)%8===0 && Dungeon.walkable(map,x,y+1)) {
+            Renderer.glow(left+tile/2,top+tile/2,tile*1.5,'#ff90387a');
+            Renderer.rect(left+tile/2-2,top+tile/2,5,10,'#522531');
+            Renderer.rect(left+tile/2-3,top+tile/2-6,7,8,'#ff8437');
+            Renderer.rect(left+tile/2-1,top+tile/2-8+Math.sin(gs.time*11)*2,3,8,'#ffdf89');
           }
         } else {
-          ctx.drawImage(Renderer.IMGS.void, px, py, TS, TS);
+          Renderer.rect(left,top,tile,tile,'#424054',light);
+          ctx.globalAlpha=light*0.34;
+          ctx.drawImage(Renderer.IMGS.floor,left,top,tile,tile);
+          ctx.globalAlpha=1;
+          if(map[y][x]===T.STAIRS) {
+            Renderer.drawSprite('stairs',left,top,tile,tile);
+            Renderer.circle(left+tile/2,top+tile/2,tile*0.55,'#ffd083');
+            Renderer.text('EXIT',left+tile/2,top-5,11,'#ffe097','center');
+          }
         }
-        ctx.globalAlpha = 1;
       }
     }
-
-    // ── Draw items ─────────────────────────────────────────────
+    Renderer.glow(W/2,cy,tile*4.8,'#ffbc6029');
     for(const item of items) {
-      if(item.picked) continue;
-      if(!revealed[item.y]?.[item.x]) continue;
-      const dist = Math.sqrt((item.x-p.x)**2 + (item.y-p.y)**2);
-      if(dist > Dungeon.VISION + 1) continue;
-      const sx = mapLeft + (item.x - camX) * TS;
-      const sy = mapTop  + (item.y - camY) * TS;
-      if(sx < mapLeft-TS || sy < mapTop-TS || sx >= mapLeft+mapSize+TS || sy >= mapTop+mapSize+TS) continue;
-      ctx.globalAlpha = dist <= Dungeon.VISION ? 1 : 0.4;
-      const iimg = Renderer.IMGS[item.icon];
-      if(iimg) { ctx.imageSmoothingEnabled=false; ctx.drawImage(iimg, sx+5, sy+5, TS-10, TS-10); }
-      else { ctx.fillStyle = RARITY_COLOR[item.rarity]; ctx.fillRect(sx+8, sy+8, TS-16, TS-16); }
-      // Rarity glow ring
-      ctx.strokeStyle = RARITY_COLOR[item.rarity] + '99'; ctx.lineWidth = 1;
-      ctx.strokeRect(sx+4, sy+4, TS-8, TS-8);
-      ctx.globalAlpha = 1;
+      if(item.picked || !revealed[item.y][item.x] || Combat.distance(item,p)>6) continue;
+      const x=sx(item), y=sy(item)+2*Math.sin(gs.time*3);
+      Renderer.glow(x,y,tile*0.7,RARITY_COLOR[item.rarity]+'9');
+      Renderer.drawSprite(item.icon,x-tile*0.38,y-tile*0.38,tile*0.76,tile*0.76);
     }
-
-    // ── Draw enemies ───────────────────────────────────────────
-    for(const en of enemies) {
-      if(!en.alive) continue;
-      if(!revealed[en.y]?.[en.x]) continue;
-      const dist = Math.sqrt((en.x-p.x)**2 + (en.y-p.y)**2);
-      if(dist > Dungeon.VISION + 1) continue;
-
-      // Use lerp render position
-      const ex = mapLeft + (en.rx - camX * TS);
-      const ey = mapTop  + (en.ry - camY * TS);
-      if(ex < mapLeft-TS*2 || ey < mapTop-TS*2) continue;
-      if(ex >= mapLeft+mapSize+TS || ey >= mapTop+mapSize+TS) continue;
-
-      const eSize = en.isBoss ? Math.floor(TS * 1.6) : TS;
-      const eOff  = en.isBoss ? -Math.floor(TS * 0.3) : 0;
-
-      // Flash check
-      const isFlashing = gs.hitFlash?.targetId === en.id && gs.hitFlash.timer > 0;
-      const flashA     = isFlashing ? (gs.hitFlash.timer / 10) * 0.75 : 0;
-      const flashC     = gs.hitFlash?.color || '#f44';
-
-      // Glow for boss
-      const glowC = en.isBoss ? (en.inPhase2 ? '#ff4400' : '#aa0000') : null;
-
-      ctx.globalAlpha = dist <= Dungeon.VISION ? 1 : 0.3;
-      Renderer.drawSprite(en.sprite, ex + eOff, ey + eOff, eSize, eSize, flashC, flashA, glowC);
-
-      // HP bar above enemy
-      const barW = eSize;
-      const barX = ex + eOff, barY = ey + eOff - 6;
-      ctx.globalAlpha = 0.9;
-      ctx.fillStyle = '#400'; ctx.fillRect(barX, barY, barW, 4);
-      const hpRatio = en.hp / en.maxHp;
-      ctx.fillStyle = hpRatio > 0.5 ? '#4f4' : hpRatio > 0.25 ? '#fa0' : '#f44';
-      ctx.fillRect(barX, barY, Math.floor(barW * hpRatio), 4);
-      ctx.globalAlpha = 1;
-
-      // Boss outline
-      if(en.isBoss) {
-        ctx.strokeStyle = en.inPhase2 ? '#f80' : '#f44';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(ex + eOff, ey + eOff, eSize, eSize);
-      }
+    const visible=enemies.filter(e=>e.alive && Combat.distance(e,p)<=Dungeon.VISION+0.4);
+    for(const {windup:w} of visible) {
+      if(!w) continue;
+      const x=sx(w),y=sy(w);
+      Renderer.circle(x,y,w.radius*tile,'#ff655f',1,1,'#fa31394f');
+      Renderer.circle(x,y,w.radius*tile,'#ffb89f',3,1-w.time/w.duration);
+      Renderer.text('!',x,y-w.radius*tile-4,14,'#ffb498','center');
     }
-
-    // ── Draw player ────────────────────────────────────────────
-    const prx = mapLeft + (p.rx - camX * TS);
-    const pry = mapTop  + (p.ry - camY * TS);
-
-    // Player glow ring (class color)
-    const classGlow = { warrior: '#8040ff', rogue: '#ff4080', mage: '#4080ff' };
-    Renderer.drawSprite(
-      p.classId,
-      prx, pry, TS, TS,
-      gs.playerHitFlash > 0 ? '#f00' : null,
-      gs.playerHitFlash > 0 ? (gs.playerHitFlash / 10) * 0.6 : 0,
-      classGlow[p.classId]
-    );
-
-    // Status icon dots above player
-    const se = p.statusEffects || {};
-    let sox = prx; const soy = pry - 7;
-    if(se.poison) { ctx.fillStyle='#4f4'; ctx.fillRect(sox,soy,6,6); sox+=8; }
-    if(se.burn)   { ctx.fillStyle='#f84'; ctx.fillRect(sox,soy,6,6); sox+=8; }
-    if(se.curse)  { ctx.fillStyle='#b4f'; ctx.fillRect(sox,soy,6,6); }
-
+    for(const e of visible) {
+      const x=sx(e),y=sy(e),size=tile*(e.isBoss?1.65:1.02);
+      Renderer.drawSprite(e.sprite,x-size/2,y-size/2,size,size,e.flash?0.95:0,
+        e.stun?'#9af':e.windup?'#f33':e.isBoss?'#f64':null);
+      Renderer.bar(x-size/2,y-size/2-6,size,4,e.hp,e.maxHp,e.stun?'#9eeaff':'#ff7469','#401421');
+      if(e.stun) Renderer.text('STUN',x,y-size/2-10,10,'#acf','center');
+    }
+    const a=sx(p), b=sy(p), bob=p.walking?Math.sin(p.stride*4.83)*2:0;
+    Renderer.circle(a,b+tile*0.28,tile*0.34,'#7cd6df',1,1,'#09091b99');
+    Renderer.drawSprite(p.classId,a-tile*0.61,b-tile*0.7+bob,tile*1.22,tile*1.22,
+      p.flash?1:0.18,p.flash?'#f43':'#8ccfff');
+    if(p.guard) Renderer.circle(a,b,tile*0.71,'#7af6ff',2,1,'#96e5ff22');
+    for(const f of gs.effects) Renderer.drawEffect(f,sx(f),sy(f),tile);
     ctx.restore();
-
-    // ── Damage numbers (world-space, above map) ────────────────
-    for(const dn of gs.damageNums) {
-      if(dn.timer <= 0) continue;
-      const dnsx = mapLeft + (dn.x - camX) * TS + TS/2;
-      const dnsy = mapTop  + (dn.y - camY) * TS + (dn.py || 0);
-      const alpha = Math.min(1, dn.timer / 30);
-      ctx.globalAlpha = alpha;
-      ctx.font = 'bold 14px monospace'; ctx.fillStyle = dn.color;
-      ctx.textAlign = 'center';
-      ctx.fillText('-' + dn.val, dnsx, dnsy);
-      ctx.textAlign = 'left'; ctx.globalAlpha = 1;
+    if(gs.fade>0) Renderer.rect(0,73,W,bottom-73,'#080811',gs.fade*4);
+    if(!compact) {
+      Renderer.rect(0,bottom,W,panel,'#141220');
+      Renderer.rect(0,bottom,W,1,'#514056');
     }
+    Renderer.drawHUD(gs);
+    const bossActive=enemies.some(e=>e.isBoss && e.spotted && e.alive);
+    if(!bossActive || W>=396) Renderer.drawMinimap(gs,W-72,81,62,62);
+    if(gs.notification?.time>0 && (!compact || H>400)) {
+      const y=bottom-22;
+      const width=Math.min(W-16,gs.notification.text.length*7.4+30);
+      Renderer.roundRect((W-width)/2,y-16,width,28,6,'#0d0b18ee');
+      Renderer.text(gs.notification.text,W/2,y+3,Math.min(12,(W-30)/(gs.notification.text.length*0.61)),'#ffdb98','center');
+    }
+  },
 
-    // ── Room type labels (treasure/den) ────────────────────────
-    if(gs.rooms) {
-      for(const room of gs.rooms) {
-        if(room.type !== ROOM_TYPE.TREASURE && room.type !== ROOM_TYPE.DEN) continue;
-        if(!revealed[room.cy]?.[room.cx]) continue;
-        const rx2 = mapLeft + (room.cx - camX) * TS;
-        const ry2 = mapTop  + (room.cy - camY) * TS;
-        if(rx2 < mapLeft || ry2 < mapTop || rx2 >= mapLeft+mapSize || ry2 >= mapTop+mapSize) continue;
-        Renderer.text(
-          room.type === ROOM_TYPE.TREASURE ? '💎' : '☠',
-          rx2 + TS/2, ry2 - 2, 10, '#fff', 'center'
-        );
+  drawEffect(f,x,y,tile) {
+    const {ctx}=Renderer, u=1-f.time/f.duration, r=tile*f.radius;
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.globalAlpha=Math.min(1,(1-u)*2);
+    ctx.strokeStyle=ctx.fillStyle=f.color;
+    if(f.type==='label') {
+      ctx.shadowColor='#090511'; ctx.shadowBlur=4;
+      Renderer.heading(f.text,0,-tile*0.72-u*26,15,f.color,'monospace');
+    } else if(f.type==='ring') {
+      Renderer.circle(0,0,r*(0.18+0.82*u),f.color,4-3*u,1,f.color+'24');
+    } else if(f.type==='trail') {
+      ctx.globalAlpha*=0.35;
+      ctx.fillRect(-r,-r,r*2,r*2);
+    } else if(f.type==='sparks') {
+      for(let i=0;i<9;i++) {
+        ctx.rotate(2*Math.PI/9);
+        ctx.fillRect(r*u,0,4,4);
+      }
+    } else {
+      ctx.rotate(f.angle);
+      ctx.shadowColor=f.color; ctx.shadowBlur=6;
+      if(f.type==='slash') {
+        ctx.lineWidth=4;
+        ctx.beginPath();
+        ctx.arc(0,0,r*0.88,-f.arc+u*f.arc,u*f.arc);
+        ctx.stroke();
+      } else {
+        ctx.fillRect(0,-1.5,r,3);
+        ctx.fillRect(r-5,-5,10,10);
       }
     }
-
-    // ── Minimap ────────────────────────────────────────────────
-    Renderer.drawMinimap(gs, W-66, mapTop+4, 62, 62);
-
-    // ── Notification ───────────────────────────────────────────
-    if(gs.notification?.timer > 0) {
-      const alpha = Math.min(1, gs.notification.timer / 20);
-      ctx.globalAlpha = alpha;
-      Renderer.rect(0, H - 36, W, 36, '#000000cc');
-      Renderer.text(gs.notification.text, W/2, H - 14, 12, '#ffcc44', 'center');
-      ctx.globalAlpha = 1;
+    ctx.restore();
+  },
+  drawMap(gs) {
+    const {width:W,height:H}=Renderer.canvas;
+    Renderer.clear('#100d19');
+    const size=Math.min(W-32,H-166);
+    const top=(H-size)/2;
+    Renderer.heading('Floor '+gs.floor,W/2,top-36,26);
+    Renderer.drawMinimap(gs,(W-size)/2,top,size,size);
+    for(const [i,label] of ['You','Enemies','Stairs'].entries()) {
+      Renderer.text(label,W/2+(i-1)*95,H-top+26,13,['#74f3ff','#ff875e','#ffdf80'][i],'center');
     }
+    Renderer.text('Tap to resume',W/2,H-top+62,14,'#d1c5d9','center');
   },
 
   drawMinimap(gs, mx, my, mw, mh) {
@@ -354,7 +366,7 @@ const Renderer = {
     ctx.globalAlpha = 0.85;
     ctx.fillStyle = '#05000a';
     ctx.fillRect(mx, my, mw, mh);
-    ctx.strokeStyle = '#333'; ctx.lineWidth = 1;
+    ctx.strokeStyle = '#aaa'; ctx.lineWidth = 1;
     ctx.strokeRect(mx, my, mw, mh);
 
     for(let y = 0; y < 50; y++) {
@@ -362,116 +374,23 @@ const Renderer = {
         if(!revealed[y][x]) continue;
         const tile = map[y][x];
         if(tile === T.WALL || tile === T.VOID) continue;
-        ctx.fillStyle = tile === T.STAIRS ? '#ff8' : '#334';
+        ctx.fillStyle = tile === T.STAIRS ? '#ffdf80' : '#534e6a';
         ctx.fillRect(mx + x*scale, my + y*scale, Math.max(1, scale), Math.max(1, scale));
       }
     }
 
     // Enemies on minimap
     for(const en of enemies) {
-      if(!en.alive || !revealed[en.y]?.[en.x]) continue;
+      if(!en.alive || !revealed[Math.round(en.y)]?.[Math.round(en.x)]) continue;
       ctx.fillStyle = en.isBoss ? '#f44' : '#f84';
-      ctx.fillRect(mx + en.x*scale - 0.5, my + en.y*scale - 0.5, 2, 2);
+      ctx.fillRect(mx+en.x*scale,my+en.y*scale,Math.max(2,scale),Math.max(2,scale));
     }
 
     // Player dot
     ctx.fillStyle = '#0ff';
-    ctx.fillRect(mx + p.x*scale - 1, my + p.y*scale - 1, 3, 3);
+    ctx.fillRect(mx+p.x*scale-1,my+p.y*scale-1,scale+2,scale+2);
 
     ctx.globalAlpha = 1;
-  },
-
-  // ── Combat Screen ─────────────────────────────────────────────────────────
-  drawCombat(gs) {
-    const { canvas, ctx } = Renderer;
-    const W = canvas.width, H = canvas.height;
-    Renderer.clear('#060008');
-
-    const c = gs.combat, p = gs.player, e = c.enemy;
-    const isPhase2 = e.inPhase2;
-
-    // Atmospheric BG based on boss
-    if(e.isBoss) {
-      const grad = ctx.createRadialGradient(W/2, H*0.35, 10, W/2, H*0.35, W*0.6);
-      grad.addColorStop(0, isPhase2 ? '#1a0000' : '#100015');
-      grad.addColorStop(1, '#000');
-      ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
-    }
-
-    // Enemy sprite
-    const sprSize = e.isBoss ? 110 : 80;
-    const sprX = W/2 - sprSize/2, sprY = 16;
-
-    const isFlashing = gs.hitFlash?.targetId === e.id && gs.hitFlash.timer > 0;
-    const flashA     = isFlashing ? (gs.hitFlash.timer / 10) * 0.8 : 0;
-    const glowC      = e.isBoss ? (isPhase2 ? '#ff4400cc' : '#aa0000cc') : '#66000066';
-
-    if(isPhase2) ctx.filter = 'hue-rotate(20deg) saturate(2)';
-    Renderer.drawSprite(e.sprite, sprX, sprY, sprSize, sprSize, '#f44', flashA, glowC);
-    ctx.filter = 'none';
-
-    // Enemy name + HP
-    Renderer.text(e.name + (isPhase2 ? ' ⚡ PHASE 2' : ''), W/2, sprY + sprSize + 18, 14, e.isBoss ? '#f88' : '#fa8', 'center');
-    Renderer.bar(W*0.08, sprY+sprSize+24, W*0.84, 11, e.hp, e.maxHp, '#f44', '#400');
-    Renderer.text(`${e.hp} / ${e.maxHp}`, W/2, sprY+sprSize+44, 10, '#faa', 'center');
-
-    // Divider
-    Renderer.rect(0, sprY+sprSize+52, W, 1, '#333');
-
-    // Combat log (last 5)
-    const logSlice = c.log.slice(Math.max(0, c.log.length-5));
-    for(let i = 0; i < logSlice.length; i++) {
-      const age   = c.log.length - (Math.max(0,c.log.length-5) + i);
-      const alpha = Math.max(0.3, 1 - age * 0.15);
-      ctx.globalAlpha = alpha;
-      const color = logSlice[i].includes('CRIT') ? '#fd0'
-                  : logSlice[i].includes('Blocked') ? '#8cf'
-                  : logSlice[i].includes('defeated') ? '#4f4'
-                  : logSlice[i].includes('damage') || logSlice[i].includes('hit') ? '#f88'
-                  : '#ccc';
-      Renderer.text(logSlice[i], W/2, sprY+sprSize+68 + i*17, 11, color, 'center');
-      ctx.globalAlpha = 1;
-    }
-
-    // Player section
-    Renderer.rect(0, H-106, W, 1, '#333');
-
-    // Player sprite + flash
-    const pFlashA = gs.playerHitFlash > 0 ? (gs.playerHitFlash/10)*0.6 : 0;
-    Renderer.drawSprite(p.classId, W/2-130, H-100, 44, 44, '#f00', pFlashA, null);
-
-    Renderer.text(`${p.name}`, 8, H-86, 12, '#ccc');
-    Renderer.bar(8, H-78, W-16, 12, p.hp, p.maxHp, gs.playerHitFlash>0?'#f44':'#4f4', '#130');
-    Renderer.text(`${p.hp} / ${p.maxHp}`, W/2, H-68, 10, '#8f8', 'center');
-
-    // Status dots
-    const se = p.statusEffects || {};
-    let ox = W/2-30;
-    if(se.poison) { ctx.fillStyle='#4f4'; ctx.fillRect(ox,H-58,8,8); ox+=12; }
-    if(se.burn)   { ctx.fillStyle='#f84'; ctx.fillRect(ox,H-58,8,8); ox+=12; }
-    if(se.curse)  { ctx.fillStyle='#b4f'; ctx.fillRect(ox,H-58,8,8); }
-
-    // Skill cooldown
-    const cls = CLASSES[p.classId];
-    const cdReady = p.skillCd <= 0;
-    Renderer.roundRect(W/2-80, H-50, 160, 24, 6, cdReady ? '#1a2a00' : '#1a0010');
-    Renderer.text(
-      cdReady ? `${cls.skill.name} — READY` : `${cls.skill.name} — ${p.skillCd}t`,
-      W/2, H-32, 11, cdReady ? '#8f0' : '#884', 'center'
-    );
-
-    // Damage numbers in combat (floating above center of screen)
-    for(const dn of gs.damageNums) {
-      if(dn.timer <= 0) continue;
-      const dnx = W/2 + (Math.random() < 0.5 ? -20 : 20);
-      const dny = sprY + sprSize/2 + (dn.py || 0);
-      const alpha = Math.min(1, dn.timer / 30);
-      ctx.globalAlpha = alpha;
-      ctx.font = `bold ${14 + (dn.color === '#fd0' ? 4 : 0)}px monospace`;
-      ctx.fillStyle = dn.color; ctx.textAlign = 'center';
-      ctx.fillText('-' + dn.val, dnx, dny);
-      ctx.textAlign = 'left'; ctx.globalAlpha = 1;
-    }
   },
 
   // ── Level Up Screen ───────────────────────────────────────────────────────
@@ -502,7 +421,7 @@ const Renderer = {
       Renderer.text(o.label, W/2, by+24, 18, o.color, 'center');
       Renderer.text(o.sub,   W/2, by+44, 12, '#888', 'center');
     });
-    Renderer.text('Tap a stat to allocate', W/2, H-28, 11, '#555', 'center');
+    Renderer.text('‹  RESUME', W/2, H-28, 14, '#cda', 'center');
   },
 
   // ── Inventory ─────────────────────────────────────────────────────────────
@@ -512,39 +431,39 @@ const Renderer = {
     Renderer.clear('#030010');
     const p = gs.player;
 
-    Renderer.text('INVENTORY', W/2, 28, 16, '#d8e', 'center');
+    Renderer.text('PAUSED   /   TAP TO RESUME', W/2, 28, 16, '#d8e', 'center');
 
     // Equipment
-    Renderer.text('EQUIPPED', 8, 52, 10, '#555');
+    Renderer.text('EQUIPPED', 8, 52, 10, '#baa');
     ['weapon','armor','ring'].forEach((slot, i) => {
       const it = p.equipment[slot];
       const by = 56 + i * 28;
       ctx.fillStyle = '#080018'; ctx.fillRect(8, by, W-16, 26);
       ctx.strokeStyle = '#2a1a40'; ctx.lineWidth = 1; ctx.strokeRect(8, by, W-16, 26);
-      Renderer.text(slot+':', 14, by+17, 10, '#444');
+      Renderer.text(slot+':', 14, by+17, 10, '#baa');
       if(it) {
         const iimg = Renderer.IMGS[it.icon];
         if(iimg) { ctx.imageSmoothingEnabled=false; ctx.drawImage(iimg, 54, by+4, 18, 18); }
         Renderer.text(it.name, 76, by+17, 11, RARITY_COLOR[it.rarity]);
-        Renderer.text(`A:${it.atk||0} D:${it.def||0}`, W-50, by+17, 9, '#888', 'right');
+        Renderer.text(`A:${it.atk||0} D:${it.def||0}`, W-15, by+17, 10, '#c6bcd2', 'right');
       } else {
-        Renderer.text('—', 54, by+17, 11, '#333');
+        Renderer.text('—', 54, by+17, 11, '#aaa');
       }
     });
 
     // Bag
-    const bagY = 144;
-    Renderer.text(`BAG  ${p.inventory.length}/15`, 8, bagY, 10, '#555');
+    const bagY = 149;
+    Renderer.text(`BAG  ${p.inventory.length}/15`, 8, bagY, 10, '#baa');
     const sel = gs.ui.inventorySelect;
     p.inventory.forEach((it, i) => {
       const bx = 8 + (i%2) * ((W-16)/2);
-      const by = bagY+6 + Math.floor(i/2)*28;
+      const by = 154 + Math.floor(i/2)*32;
       const selected = i === sel;
       ctx.fillStyle = selected ? '#18002a' : '#070014';
-      ctx.fillRect(bx, by, (W-16)/2-2, 26);
+      ctx.fillRect(bx, by, (W-16)/2-2, 30);
       ctx.strokeStyle = selected ? RARITY_COLOR[it.rarity] : '#1e0e30';
       ctx.lineWidth = selected ? 2 : 1;
-      ctx.strokeRect(bx, by, (W-16)/2-2, 26);
+      ctx.strokeRect(bx, by, (W-16)/2-2, 30);
       const iimg = Renderer.IMGS[it.icon];
       if(iimg) { ctx.imageSmoothingEnabled=false; ctx.drawImage(iimg, bx+2, by+4, 18, 18); }
       Renderer.text(it.name, bx+24, by+17, 9, RARITY_COLOR[it.rarity]);
@@ -553,18 +472,17 @@ const Renderer = {
     // Selected item detail panel
     if(sel >= 0 && sel < p.inventory.length) {
       const it = p.inventory[sel];
-      const dy = H - 88;
-      Renderer.rect(0, dy, W, 88, '#06001a');
-      ctx.strokeStyle = '#2a0050'; ctx.lineWidth = 1; ctx.strokeRect(0, dy, W, 88);
-      Renderer.text(it.name, W/2, dy+18, 14, RARITY_COLOR[it.rarity], 'center');
-      Renderer.text(RARITY_NAME[it.rarity], W/2, dy+32, 10, '#666', 'center');
-      Renderer.text(it.desc, W/2, dy+50, 10, '#bbb', 'center');
-      const action = it.type==='consumable'
-        ? (gs.ui.inventoryAction?'Tap again to USE':'Tap again to select')
-        : (gs.ui.inventoryAction?'Tap again to EQUIP':'Tap again to select');
-      Renderer.text(action, W/2, dy+70, 10, '#88f', 'center');
+      const stats=['atk','def','hp'].filter(k=>it[k]).map(k=>
+        k.toUpperCase()+' '+(it[k]>0?'+':'')+it[k]).join('   ');
+      Renderer.text(it.name,W/2,H-92,14,RARITY_COLOR[it.rarity],'center');
+      Renderer.text(RARITY_NAME[it.rarity]+'   '+stats,W/2,H-76,11,'#bbb','center');
+      Renderer.text(it.desc,W/2,H-60,11,'#ddd','center');
+      Renderer.roundRect(W/2-131,H-48,124,40,5,'#3c3658');
+      Renderer.roundRect(W/2+7,H-48,124,40,5,'#472835');
+      Renderer.text(it.type==='consumable'?'USE':'EQUIP',W/2-69,H-23,14,'#ebdcff','center');
+      Renderer.text('DROP',W/2+69,H-23,14,'#ffbea8','center');
     } else {
-      Renderer.text('Tap item to inspect  •  Tap header area to close', W/2, H-14, 10, '#333', 'center');
+      Renderer.text('Tap an item to inspect it', W/2, H-14, 10, '#aaa', 'center');
     }
   },
 
@@ -577,7 +495,7 @@ const Renderer = {
     g.addColorStop(0,'#1a0000'); g.addColorStop(1,'#000');
     Renderer.ctx.fillStyle=g; Renderer.ctx.fillRect(0,0,W,H);
 
-    Renderer.drawSprite('boss_karath', W/2-40, H*0.06, 80, 80, '#f00', 0.15, '#400');
+    Renderer.drawSprite('karath', W/2-40, H*0.06, 80, 80, 0.15, '#400');
     Renderer.text('YOU DIED', W/2, H*0.35, 32, '#f22', 'center');
     Renderer.text(`Reached Floor ${gs.floor}`, W/2, H*0.46, 15, '#888', 'center');
     Renderer.text(`Level ${gs.player.level}`, W/2, H*0.53, 13, '#666', 'center');
@@ -607,6 +525,6 @@ const Renderer = {
     Renderer.clear('#000');
     Renderer.text('Loading...', W/2, H/2-24, 16, '#666', 'center');
     Renderer.bar(W*0.2, H/2-4, W*0.6, 12, Renderer.loaded, Renderer.total, '#446', '#111');
-    Renderer.text(Math.floor(Renderer.loaded/Renderer.total*100)+'%', W/2, H/2+22, 12, '#555', 'center');
+    Renderer.text(Math.floor(Renderer.loaded/Renderer.total*100)+'%', W/2, H/2+22, 12, '#baa', 'center');
   },
 };

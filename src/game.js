@@ -1,486 +1,332 @@
-// ── Game State Machine ─────────────────────────────────────────────────────
-const TS = 28; // tile size in pixels
-
 const Game = {
-  gs: null,
-  canvas: null, ctx: null,
+  gs:null,
+  lastTime:null,
+  accumulator:0,
 
   init() {
-    const canvas = document.getElementById('gc');
-    Game.canvas = canvas;
-    Renderer.canvas = canvas;
-    Renderer.ctx = canvas.getContext('2d');
-    Game.ctx = Renderer.ctx;
-
-    function resize() {
-      const W = Math.min(window.innerWidth, 420);
-      const H = window.innerHeight;
-      canvas.width = W; canvas.height = H;
-      canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
-      const ov = document.getElementById('overlay');
-      ov.style.width = W + 'px'; ov.style.height = H + 'px';
-    }
-    resize(); window.addEventListener('resize', resize);
-
+    const canvas=Game.canvas=Renderer.canvas=document.getElementById('gc');
+    Renderer.ctx=canvas.getContext('2d');
     Sound.init();
-    UI.init(Game.handleInput);
-    UI.setMode('none');
-    UI.addCanvasTap(canvas, (x, y) => Game.handleTap(x, y));
-
-    document.addEventListener('keydown', e => {
-      const map = { ArrowUp:'up', ArrowDown:'down', ArrowLeft:'left', ArrowRight:'right',
-                    w:'up', s:'down', a:'left', d:'right',
-                    ' ':'attack', z:'skill', x:'inv', Escape:'back' };
-      const act = map[e.key];
-      if(act) { e.preventDefault(); Game.handleInput(act); }
-    });
-
-    const meta    = JSON.parse(localStorage.getItem('dok_meta') || '{}');
-    const hasSave = !!localStorage.getItem('dok_save');
-
-    Game.gs = {
-      scene: 'title',
-      player: null,
-      map: null, revealed: null, rooms: null, enemies: [], items: [],
-      floor: 1,
-      combat: null,
-      ui: { levelSelectIndex: 0, inventorySelect: -1, inventoryAction: false },
-      notification: null,
-      meta: { runsPlayed: meta.runsPlayed||0, bestFloor: meta.bestFloor||0, totalKills: meta.totalKills||0 },
-      hasSave,
-      // Animation state
-      fade: { alpha: 1.0, dir: -1 },   // fade in on start
-      damageNums: [],                    // [{x,y,val,color,timer,vy,py}]
-      hitFlash: null,                    // {targetId, timer, color}
-      playerHitFlash: 0,                 // countdown timer
-      moveQueue: [],                     // buffered inputs during anim
-      moveLocked: false,
+    UI.init();
+    let meta={}, hasSave=false;
+    try {
+      meta=JSON.parse(localStorage.getItem('dok_meta') || '{}') || {};
+      hasSave=!!localStorage.getItem('dok_save');
+    } catch { /* Private browsing may disable storage. */ }
+    Game.gs={
+      scene:'title', player:null, floor:1, enemies:[], items:[], ui:{}, hasSave,
+      meta:{runsPlayed:0,bestFloor:0,totalKills:0,...meta},
+      effects:[], time:0, fade:0, autosave:0,
     };
-
-    Renderer.loadSprites(() => {
-      Game.setState('title');
-      requestAnimationFrame(Game.loop);
-    });
+    Game.setState('title');
+    window.addEventListener('resize',Game.resize);
+    Renderer.loadSprites();
     requestAnimationFrame(Game.loop);
   },
 
-  loop() {
-    requestAnimationFrame(Game.loop);
-    const gs = Game.gs;
-
-    // ── Notification tick ──────────────────────────────────────
-    if(gs.notification?.timer > 0) gs.notification.timer--;
-
-    // ── Fade animation ─────────────────────────────────────────
-    if(gs.fade) {
-      gs.fade.alpha += gs.fade.dir * 0.06;
-      if(gs.fade.alpha <= 0) { gs.fade.alpha = 0; gs.fade.dir = 0; }
-      if(gs.fade.alpha >= 1) { gs.fade.alpha = 1; gs.fade.dir = 0; }
-    }
-
-    // ── Hit flash tick ─────────────────────────────────────────
-    if(gs.hitFlash?.timer > 0) gs.hitFlash.timer--;
-    if(gs.playerHitFlash > 0) gs.playerHitFlash--;
-
-    // ── Damage number tick ─────────────────────────────────────
-    for(let i = gs.damageNums.length - 1; i >= 0; i--) {
-      const dn = gs.damageNums[i];
-      dn.timer--;
-      dn.py = (dn.py || 0) + dn.vy;
-      if(dn.timer <= 0) gs.damageNums.splice(i, 1);
-    }
-
-    // ── Player lerp position ───────────────────────────────────
-    if(gs.player) {
-      const tp = gs.player;
-      if(tp.rx === undefined) { tp.rx = tp.x * TS; tp.ry = tp.y * TS; }
-      const tx = tp.x * TS, ty = tp.y * TS;
-      tp.rx += (tx - tp.rx) * 0.28;
-      tp.ry += (ty - tp.ry) * 0.28;
-      if(Math.abs(tp.rx - tx) < 0.5 && Math.abs(tp.ry - ty) < 0.5) {
-        tp.rx = tx; tp.ry = ty;
-        if(gs.moveLocked) { gs.moveLocked = false; Game._processQueue(); }
-      }
-    }
-
-    // ── Enemy lerp positions ───────────────────────────────────
-    if(gs.enemies) {
-      for(const en of gs.enemies) {
-        if(!en.alive) continue;
-        if(en.rx === undefined) { en.rx = en.x * TS; en.ry = en.y * TS; }
-        en.rx += (en.x * TS - en.rx) * 0.22;
-        en.ry += (en.y * TS - en.ry) * 0.22;
-      }
-    }
-
-    // ── Render ─────────────────────────────────────────────────
-    if(Renderer.loaded < Renderer.total) { Renderer.drawLoading(); return; }
-    switch(gs.scene) {
-      case 'title':       Renderer.drawTitle(gs); break;
-      case 'classSelect': Renderer.drawClassSelect(); break;
-      case 'dungeon':     Renderer.drawDungeon(gs); break;
-      case 'combat':      Renderer.drawCombat(gs); break;
-      case 'levelUp':     Renderer.drawLevelUp(gs); break;
-      case 'inventory':   Renderer.drawInventory(gs); break;
-      case 'gameOver':    Renderer.drawGameOver(gs); break;
-      case 'victory':     Renderer.drawVictory(gs); break;
-    }
-
-    // ── Fade overlay (on top of everything) ────────────────────
-    if(gs.fade && gs.fade.alpha > 0) {
-      Renderer.ctx.globalAlpha = gs.fade.alpha;
-      Renderer.ctx.fillStyle = '#000';
-      Renderer.ctx.fillRect(0, 0, Game.canvas.width, Game.canvas.height);
-      Renderer.ctx.globalAlpha = 1;
+  resize() {
+    const canvas=Game.canvas;
+    const playing=Game.gs.scene==='dungeon';
+    const w=Math.min(innerWidth,playing ? 960 : 520);
+    const h=innerHeight;
+    const scale=Math.max(1,320/w,(playing?300:520)/h);
+    canvas.width=Math.round(w*scale);
+    canvas.height=Math.round(h*scale);
+    for(const el of [canvas,UI.overlay]) {
+      el.style.width=w+'px';
+      el.style.height=h+'px';
     }
   },
 
   setState(scene) {
-    const gs = Game.gs;
-    gs.scene = scene;
-    switch(scene) {
-      case 'title':       UI.setMode('none'); break;
-      case 'classSelect': UI.setMode('none'); break;
-      case 'dungeon':     UI.setMode('dungeon'); break;
-      case 'combat':      UI.setMode('combat'); break;
-      case 'levelUp':     UI.setMode('none'); break;
-      case 'inventory':   UI.setMode('none'); break;
-      case 'gameOver':    UI.setMode('none'); break;
-      case 'victory':     UI.setMode('none'); break;
-    }
+    UI.reset();
+    Game.gs.scene=scene;
+    Game.accumulator=0;
+    Game.lastTime=null;
+    UI.overlay.hidden=scene!=='dungeon';
+    if(scene==='dungeon') UI.sync(Game.gs.player);
+    Game.resize();
   },
 
-  handleTap(x, y) {
-    Sound.resume();
-    const gs = Game.gs;
-    const W = Game.canvas.width, H = Game.canvas.height;
-    switch(gs.scene) {
-      case 'title':
-        if(y > H*0.68 && y < H*0.80) Game.startNewGame();
-        else if(gs.hasSave && y > H*0.76 && y < H*0.88) Game.loadGame();
-        break;
-      case 'classSelect': {
-        const clsKeys = ['warrior', 'rogue', 'mage'];
-        const bh = H * 0.22, startY = H * 0.12;
-        clsKeys.forEach((k, i) => { const by = startY + i*(bh+12); if(y>=by && y<=by+bh) Game.selectClass(k); });
-        break;
+  loop(now) {
+    requestAnimationFrame(Game.loop);
+    const gs=Game.gs;
+    if(Renderer.loaded<Renderer.total) { Renderer.drawLoading(); return; }
+    const elapsed=Game.lastTime===null ? 0 : Math.min(0.1,(now-Game.lastTime)/1000);
+    Game.lastTime=now;
+    if(gs.scene==='dungeon' && !document.hidden) {
+      // Bounded substeps keep dash collisions consistent even on slow devices.
+      Game.accumulator+=elapsed;
+      while(Game.accumulator>=1/60 && gs.scene==='dungeon') {
+        Game.accumulator-=1/60;
+        Game.step(gs,1/60);
       }
-      case 'levelUp': {
-        const opts = ['hp', 'atk', 'def'];
-        opts.forEach((stat, i) => {
-          const by = H*0.38 + i*68;
-          if(y >= by && y <= by+52 && gs.player.pendingPoints > 0) {
-            Player.allocPoint(gs.player, stat);
-            UI.notify(gs, `+${stat.toUpperCase()} allocated!`);
-            if(gs.player.pendingPoints <= 0) Game.setState(gs._returnScene || 'dungeon');
-          }
-        });
-        break;
-      }
-      case 'inventory':
-        Game._handleInventoryTap(x, y);
-        break;
-      case 'gameOver':
-      case 'victory':
-        if(y > H*0.72) { localStorage.removeItem('dok_save'); Game.startNewGame(); }
-        break;
+      if(gs.scene==='dungeon') UI.sync(gs.player);
     }
+    const draw={
+      title:Renderer.drawTitle, classSelect:Renderer.drawClassSelect, dungeon:Renderer.drawDungeon,
+      map:Renderer.drawMap, inventory:Renderer.drawInventory, levelUp:Renderer.drawLevelUp,
+      gameOver:Renderer.drawGameOver, victory:Renderer.drawVictory,
+    };
+    draw[gs.scene](gs);
+  },
+
+  step(gs,dt) {
+    const p=gs.player;
+    gs.time+=dt;
+    gs.fade=Math.max(0,gs.fade-dt);
+    if(gs.notification) gs.notification.time-=dt;
+    gs.effects=gs.effects.filter(f=>(f.time-=dt)>0);
+    for(const key of ['skillCd','attackCd','dashCd','invulnerable','guard','flash'])
+      p[key]=Math.max(0,p[key]-dt);
+    for(const stat of ['atk','def']) {
+      const buffs=p.tempBuffs;
+      if(buffs[stat+'Time']>0 && (buffs[stat+'Time']-=dt)<=0) buffs[stat]=0;
+    }
+    if(p.equipment.ring?.effect==='regen' && (p.regenTime-=dt)<=0) {
+      p.hp=Math.min(p.hp+1,p.maxHp);
+      p.regenTime=1;
+    }
+    Combat.tickEffects(gs,p,dt);
+    const dir=UI.direction();
+    if(dir.x || dir.y) p.facing=Math.atan2(dir.y,dir.x);
+    const speed=CLASSES[p.classId].speed;
+    const x=p.x, y=p.y;
+    if(p.dash>0) {
+      Dungeon.move(gs,p,Math.cos(p.dashAngle)*14*dt,Math.sin(p.dashAngle)*14*dt,true);
+      p.dash=Math.max(0,p.dash-dt);
+      Combat.fx(gs,p,'trail','#8aeaff',0.32,0.15);
+    } else Dungeon.move(gs,p,dir.x*speed*dt,dir.y*speed*dt);
+    const moved=Math.hypot(x-p.x,y-p.y);
+    p.walking=moved>0;
+    p.stride+=moved;
+    if(p.stride>=1.3) {
+      p.stride=0;
+      if(!p.dash) Sound.play('step');
+    }
+
+    const changed=Dungeon.explore(gs);
+    if(changed) Game.pickup(gs);
+    if(UI.attackTap || UI.attackPointer!==null || UI.keys.has('attack')) {
+      Combat.attack(gs);
+      UI.attackTap=false;
+    }
+    for(const e of gs.enemies) {
+      if(e.alive) Combat.updateEnemy(gs,e,dt);
+      if(p.hp<=0) { Game.finish('gameOver'); return; }
+    }
+    gs.enemies=gs.enemies.filter(e=>e.alive);
+    if(gs.map[gs.tileY][gs.tileX]===T.STAIRS) {
+      if(gs.enemies.some(e=>e.isBoss)) {
+        if(changed) UI.notify(gs,'Defeat the boss to descend');
+      } else {
+        Sound.play('stairs');
+        if(gs.floor===10) Game.finish('victory');
+        else Game.enterFloor(gs.floor+1);
+        return;
+      }
+    }
+    if((gs.autosave+=dt)>=2) Game.saveGame();
+  },
+
+  pickup(gs) {
+    const item=gs.items.find(i=>!i.picked && i.x===gs.tileX && i.y===gs.tileY);
+    if(!item) return;
+    if(!Player.addToInventory(gs.player,item)) { UI.notify(gs,'Bag full'); return; }
+    item.picked=true;
+    Sound.play('pickup');
+    UI.notify(gs,'Found '+item.name);
   },
 
   handleInput(action) {
     Sound.resume();
-    const gs = Game.gs;
-    if(gs.scene === 'dungeon') {
-      if(gs.moveLocked) { gs.moveQueue.push(action); return; }
-      Game._dungeonInput(action);
-    } else if(gs.scene === 'combat') {
-      Game._combatInput(action);
-    }
-  },
-
-  _processQueue() {
-    const gs = Game.gs;
-    if(gs.moveQueue.length > 0 && !gs.moveLocked) {
-      const next = gs.moveQueue.shift();
-      Game._dungeonInput(next);
-    }
-  },
-
-  _dungeonInput(action) {
-    const gs = Game.gs;
-    const p  = gs.player;
-    const moves = { up:[0,-1], down:[0,1], left:[-1,0], right:[1,0] };
-
-    if(action === 'inv') {
-      gs.ui.inventorySelect = -1; gs.ui.inventoryAction = false;
-      Game.setState('inventory'); return;
-    }
-    if(action === 'skill') {
-      if(p.skillCd > 0) { UI.notify(gs, `Skill on cooldown (${p.skillCd} turns)!`); return; }
-      const cls = CLASSES[p.classId];
-      if(cls.skill.effect === 'block') {
-        p.blocking = true; p.skillCd = cls.skill.cd;
-        Sound.play('skill_warrior');
-        UI.notify(gs, 'Shieldwall active!');
-      } else {
-        UI.notify(gs, 'Use skill in combat!');
-      }
+    const gs=Game.gs, p=gs.player;
+    if(gs.scene==='map') {
+      if(action==='map' || action==='back') Game.resume();
       return;
     }
-
-    const d = moves[action];
-    if(!d) return;
-    const nx = p.x + d[0], ny = p.y + d[1];
-
-    // Attack enemy?
-    const enemy = Dungeon.getEnemyAt(gs.enemies, nx, ny);
-    if(enemy) {
-      gs.combat = Combat.start(p, enemy);
-      Game.setState('combat'); return;
+    if(gs.scene==='inventory' || gs.scene==='levelUp') {
+      if(['inv','back','level'].includes(action)) Game.resume();
+      return;
     }
-
-    // Move
-    if(!Dungeon.isBlocked(gs.map, gs.enemies, nx, ny)) {
-      p.x = nx; p.y = ny;
-      gs.moveLocked = true;
-      Sound.play('step');
-      Dungeon.updateVision(gs.map, gs.revealed, p.x, p.y);
-
-      // Spot enemies within range
-      for(const en of gs.enemies) {
-        if(!en.alive) continue;
-        const dist = Math.abs(en.x - p.x) + Math.abs(en.y - p.y);
-        if(dist <= Dungeon.VISION + 1) en.spotted = true;
-      }
-
-      // Enemy AI step
-      Game._runEnemyAI();
-
-      // Pick up item
-      const item = Dungeon.getItemAt(gs.items, p.x, p.y);
-      if(item) {
-        item.picked = true;
-        if(Player.addToInventory(p, item)) {
-          Sound.play('pickup');
-          UI.notify(gs, `Found: ${item.name}!`);
-        } else { UI.notify(gs, 'Bag full!'); item.picked = false; }
-      }
-
-      // Stairs?
-      if(gs.map[p.y][p.x] === T.STAIRS) {
-        Sound.play('stairs');
-        Game._fadeToNextFloor();
-        return;
-      }
-
-      Game.saveGame();
-    }
-  },
-
-  _runEnemyAI() {
-    const gs = Game.gs;
-    const p  = gs.player;
-    for(const en of gs.enemies) {
-      if(!en.alive || !en.spotted) continue;
-      const moved = Dungeon.stepEnemyAI(en, p, gs.map, gs.enemies);
-      // If enemy walked onto player tile → auto-start combat
-      if(moved && en.x === p.x && en.y === p.y) {
-        en.x = en.rx !== undefined ? Math.round(en.rx / TS) : en.x; // rollback pos
-        // revert: put enemy back one step (player doesn't move to enemy in AI)
-        Dungeon.stepEnemyAI(en, p, gs.map, gs.enemies); // just ensure it's adjacent
-        gs.combat = Combat.start(p, en);
-        Game.setState('combat');
-        return;
-      }
-    }
-  },
-
-  _fadeToNextFloor() {
-    const gs = Game.gs;
-    gs.fade = { alpha: 0, dir: 1 };
-    const checkFade = setInterval(() => {
-      if(gs.fade.alpha >= 1) {
-        clearInterval(checkFade);
-        Game._nextFloor();
-        gs.fade.dir = -1; // fade in on new floor
-      }
-    }, 16);
-  },
-
-  _combatInput(action) {
-    const gs = Game.gs;
-    const c  = gs.combat;
-    if(c.phase === 'victory' || c.phase === 'defeat' || c.phase === 'flee') return;
-    if(c.phase !== 'player') return;
-
-    if(action === 'attack') {
-      Combat.playerAttack(c, gs); Game._afterPlayerAction();
-    } else if(action === 'cskill') {
-      Combat.playerSkill(c, gs); Game._afterPlayerAction();
-    } else if(action === 'citem') {
-      const p = gs.player;
-      const consumable = p.inventory.find(i => i.type === 'consumable');
-      if(consumable) { Combat.playerItem(c, consumable, gs); Game._afterPlayerAction(); }
-      else UI.notify(gs, 'No usable items!');
-    } else if(action === 'flee') {
-      c.phase = 'flee'; c.log.push('You fled!');
+    if(gs.scene!=='dungeon') return;
+    if(action==='inv' || action==='back') Game.pause();
+    if(action==='map') Game.setState('map');
+    if(action==='level' && p.pendingPoints) Game.setState('levelUp');
+    if(action==='attack') UI.attackTap=true;
+    if(action==='skill') Combat.skill(gs);
+    if(action==='dash' && !p.dashCd) {
+      const dir=UI.direction();
+      p.dashAngle=dir.x||dir.y ? Math.atan2(dir.y,dir.x) : p.facing;
+      p.dash=0.15;
+      p.invulnerable=0.29;
+      p.dashCd=1.45;
       Sound.play('flee');
-      Game._endCombat();
     }
   },
 
-  _afterPlayerAction() {
-    const gs = Game.gs;
-    const c  = gs.combat;
-    if(c.phase === 'victory') {
-      const rewards = Combat.getRewards(c);
-      gs.meta.totalKills++;
-      UI.notify(gs, `Victory! +${rewards.xp} XP${rewards.levelMsgs.length ? ' ' + rewards.levelMsgs.join(' ') : ''}`, 120);
-      Game._endCombat();
-    } else if(c.phase === 'defeat') {
-      Game._handleDeath();
-    } else if(c.phase === 'flee') {
-      Game._endCombat();
-    } else if(c.phase === 'enemy') {
-      setTimeout(() => {
-        Combat.enemyTurn(c, gs);
-        if(c.phase === 'defeat') Game._handleDeath();
-      }, 500);
+  handleTap(x,y) {
+    if(Renderer.loaded<Renderer.total) return;
+    Sound.resume();
+    const gs=Game.gs, W=Game.canvas.width, H=Game.canvas.height;
+    const hit=(cx,top,width,height)=>Math.abs(x-cx)<=width/2 && y>=top && y<top+height;
+    switch(gs.scene) {
+      case 'title':
+        if(hit(W/2,H*0.69,208,48)) Game.setState('classSelect');
+        else if(gs.hasSave && hit(W/2,H*0.69+58,208,44)) Game.loadGame();
+        break;
+      case 'classSelect':
+        Renderer.classRects().forEach(({key,top,height})=>{
+          if(hit(W/2,top,W-32,height)) Game.selectClass(key);
+        });
+        if(y>H-54) Game.setState('title');
+        break;
+      case 'dungeon':
+        if(hit(W-41,81,62,62) && (W>=396 || !gs.enemies.some(e=>e.isBoss && e.spotted && e.alive))) Game.setState('map');
+        break;
+      case 'map':
+        Game.resume();
+        break;
+      case 'inventory': {
+        if(y<50) { Game.resume(); break; }
+        const sel=gs.ui.inventorySelect;
+        if(sel>=0 && hit(W/2+69,H-48,124,40)) {
+          // Leave dropped gear on the ground so it can be retrieved later.
+          const [item]=gs.player.inventory.splice(sel,1);
+          const dropped={...item,picked:false,x:gs.tileX,y:gs.tileY};
+          const slot=gs.items.findIndex(i=>i.picked);
+          if(slot<0) gs.items.push(dropped);
+          else gs.items[slot]=dropped;
+          gs.ui.inventorySelect=-1;
+          Game.saveGame();
+          break;
+        }
+        const apply=sel>=0 && hit(W/2-69,H-48,124,40);
+        if(!apply && (y<154 || y>=410)) break;
+        const index=apply ? sel : Math.floor((y-154)/32)*2+(x>=W/2 ? 1:0);
+        const item=gs.player.inventory[index];
+        if(!item) break;
+        if(gs.ui.inventorySelect!==index) { gs.ui.inventorySelect=index; break; }
+        if(item.type==='consumable') Combat.useItem(gs,item);
+        else UI.notify(gs,Player.equip(gs.player,item));
+        Sound.play('pickup');
+        Game.resume();
+        break;
+      }
+      case 'levelUp':
+        ['hp','atk','def'].forEach((stat,i)=>{
+          if(hit(W/2,H*0.36+i*72,230,58)) {
+            Player.allocPoint(gs.player,stat);
+            Game.saveGame();
+            if(!gs.player.pendingPoints) Game.resume();
+          }
+        });
+        if(y>H-54) Game.resume();
+        break;
+      case 'gameOver':
+      case 'victory':
+        if(hit(W/2,H*(gs.scene==='victory'?0.56:0.79),160,42)) Game.setState('classSelect');
+        break;
     }
   },
 
-  _endCombat() {
-    const gs = Game.gs;
-    const c  = gs.combat;
-    if(c.enemy.alive === false) {
-      const idx = gs.enemies.indexOf(c.enemy);
-      if(idx >= 0) gs.enemies.splice(idx, 1);
-    }
-    gs.combat = null;
-    if(gs.player.pendingPoints > 0) {
-      gs._returnScene = 'dungeon';
-      Game.setState('levelUp');
-    } else {
-      Game.setState('dungeon');
-    }
+  pause() {
+    if(Game.gs?.scene!=='dungeon') return;
+    Game.gs.ui.inventorySelect=-1;
+    Game.setState('inventory');
     Game.saveGame();
   },
 
-  _handleDeath() {
-    const gs = Game.gs;
-    gs.meta.bestFloor = Math.max(gs.meta.bestFloor, gs.floor);
-    Game._saveMeta();
-    localStorage.removeItem('dok_save');
-    Sound.play('game_over');
-    Game.setState('gameOver');
-  },
-
-  _nextFloor() {
-    const gs = Game.gs;
-    if(gs.floor === 10) { Game._winGame(); return; }
-    gs.floor++;
-    const dungeon = Dungeon.generate(gs.floor);
-    gs.map = dungeon.map; gs.revealed = dungeon.revealed; gs.rooms = dungeon.rooms;
-    gs.enemies = dungeon.enemies; gs.items = dungeon.items;
-    gs.player.x = dungeon.startX; gs.player.y = dungeon.startY;
-    gs.player.rx = gs.player.x * TS; gs.player.ry = gs.player.y * TS;
-    gs.damageNums = [];
-    UI.notify(gs, `Floor ${gs.floor}`, 120);
+  resume() {
     Game.setState('dungeon');
     Game.saveGame();
   },
-
-  _winGame() {
-    const gs = Game.gs;
-    gs.meta.bestFloor = 10;
-    Game._saveMeta();
-    localStorage.removeItem('dok_save');
-    Game.setState('victory');
-  },
-
-  startNewGame() { Game.setState('classSelect'); },
 
   selectClass(classId) {
-    const gs = Game.gs;
-    gs.player = Player.create(classId);
-    gs.floor  = 1;
-    gs.damageNums = []; gs.hitFlash = null; gs.playerHitFlash = 0;
-    const dungeon = Dungeon.generate(1);
-    gs.map = dungeon.map; gs.revealed = dungeon.revealed; gs.rooms = dungeon.rooms;
-    gs.enemies = dungeon.enemies; gs.items = dungeon.items;
-    gs.player.x = dungeon.startX; gs.player.y = dungeon.startY;
-    gs.player.rx = gs.player.x * TS; gs.player.ry = gs.player.y * TS;
-    gs.fade = { alpha: 1, dir: -1 };
-    UI.notify(gs, `Welcome, ${CLASSES[classId].name}! Find the stairs.`, 160);
-    Game.setState('dungeon');
+    const gs=Game.gs;
+    gs.player=Player.create(classId);
+    gs.meta.runsPlayed++;
+    gs.time=0;
+    Game.enterFloor(1);
+  },
+
+  enterFloor(floor) {
+    const gs=Game.gs;
+    const {map,revealed,rooms,enemies,items,startX,startY}=Dungeon.generate(floor);
+    Object.assign(gs,{floor,map,revealed,rooms,enemies,items});
+    Object.assign(gs.player,{x:startX,y:startY,dash:0,invulnerable:0.6});
+    Game.ready();
+    UI.notify(gs,floor===1?'Hold Attack  ·  Dash out of red circles':'Floor '+floor,3);
     Game.saveGame();
   },
 
-  _handleInventoryTap(x, y) {
-    const gs = Game.gs;
-    const p  = gs.player;
-    const W  = Game.canvas.width, H = Game.canvas.height;
-    const inv = p.inventory;
-    let tappedItem = false;
-    inv.forEach((it, i) => {
-      const bx = 8 + (i % 2) * ((W-16)/2);
-      const by = 154 + Math.floor(i/2) * 28;
-      if(x >= bx && x <= bx+(W-16)/2 && y >= by && y <= by+28) {
-        tappedItem = true;
-        if(gs.ui.inventorySelect === i && gs.ui.inventoryAction) {
-          if(it.type === 'consumable') {
-            const r = Player.useConsumable(p, it, false);
-            Sound.play('pickup');
-            UI.notify(gs, r.msg);
-          } else {
-            const msg = Player.equip(p, it);
-            Sound.play('pickup');
-            UI.notify(gs, msg);
-          }
-          gs.ui.inventorySelect = -1; gs.ui.inventoryAction = false;
-        } else if(gs.ui.inventorySelect === i) {
-          gs.ui.inventoryAction = true;
-        } else {
-          gs.ui.inventorySelect = i; gs.ui.inventoryAction = false;
-        }
-      }
-    });
-    if(!tappedItem && y < 154) {
-      gs.ui.inventorySelect = -1; gs.ui.inventoryAction = false;
-      Game.setState('dungeon');
-    }
+  ready() {
+    const gs=Game.gs;
+    const p=gs.player;
+    gs.tileX=gs.tileY=null;
+    gs.effects=[];
+    gs.fade=0.25;
+    gs.notification=null;
+    Object.assign(p,{flash:0,stride:0,walking:false});
+    for(const key of ['facing','dash','dashCd','attackCd','guard','invulnerable']) p[key]??=0;
+    p.regenTime??=1;
+    p.bonusHp??=0;
+    Dungeon.explore(gs);
+    Game.pickup(gs);
+    Game.setState('dungeon');
+  },
+
+  finish(scene) {
+    const gs=Game.gs;
+    gs.meta.bestFloor=Math.max(gs.meta.bestFloor,gs.floor);
+    gs.hasSave=false;
+    Game.setState(scene);
+    if(scene==='gameOver') Sound.play('game_over');
+    try {
+      localStorage.removeItem('dok_save');
+      localStorage.setItem('dok_meta',JSON.stringify(gs.meta));
+    } catch { /* Storage is optional. */ }
   },
 
   saveGame() {
-    const gs = Game.gs;
-    if(!gs.player) return;
+    const gs=Game.gs;
+    if(!gs || !['dungeon','levelUp','inventory','map'].includes(gs.scene)) return;
+    gs.autosave=0;
+    const {player,floor,map,revealed,rooms,enemies,items}=gs;
     try {
-      const save = {
-        player: gs.player, floor: gs.floor,
-        map: gs.map.map(r => Array.from(r)),
-        revealed: gs.revealed.map(r => Array.from(r)),
-        enemies: gs.enemies, items: gs.items,
-      };
-      localStorage.setItem('dok_save', JSON.stringify(save));
-    } catch(e) { console.warn('Save failed', e); }
-    Game._saveMeta();
-  },
-
-  _saveMeta() {
-    localStorage.setItem('dok_meta', JSON.stringify(Game.gs.meta));
+      localStorage.setItem('dok_save',JSON.stringify({version:3,player,floor,rooms,enemies,items,
+        map:map.map(r=>Array.from(r)),revealed:revealed.map(r=>Array.from(r))}));
+      localStorage.setItem('dok_meta',JSON.stringify(gs.meta));
+      gs.hasSave=true;
+    } catch {
+      if(!gs.storageWarning) UI.notify(gs,'Storage unavailable  ·  Run unsaved');
+      gs.storageWarning=true;
+    }
   },
 
   loadGame() {
-    const gs = Game.gs;
+    const gs=Game.gs;
     try {
-      const save = JSON.parse(localStorage.getItem('dok_save'));
-      if(!save) return;
-      gs.player = save.player; gs.floor = save.floor;
-      gs.map = save.map; gs.revealed = save.revealed;
-      gs.enemies = save.enemies; gs.items = save.items;
-      gs.damageNums = []; gs.hitFlash = null; gs.playerHitFlash = 0;
-      gs.fade = { alpha: 1, dir: -1 };
-      Game.setState('dungeon');
-    } catch(e) { localStorage.removeItem('dok_save'); Game.startNewGame(); }
+      const {version,player,floor,map,revealed,rooms,enemies,items}=JSON.parse(localStorage.getItem('dok_save'));
+      if(!version) {
+        // Translate old action counts into seconds on the first resume.
+        for(const status of Object.values(player.statusEffects)) {
+          status.ticks=status.turns;
+          status.next=1;
+        }
+        delete player.statusEffects.regen;
+        player.guard=player.blocking?1.6:0;
+        for(const stat of ['atk','def']) player.tempBuffs[stat+'Time']=player.tempBuffs[stat+'Turns']*2;
+        for(const it of [...items,...player.inventory]) {
+          const data=ITEMS_DATA.find(d=>d.id===it.id);
+          if(data) it.desc=data.desc;
+        }
+      }
+      Object.assign(gs,{player,floor,map,revealed,rooms,enemies,items});
+      Game.ready();
+    } catch {
+      gs.hasSave=false;
+      Game.setState('classSelect');
+    }
   },
 };

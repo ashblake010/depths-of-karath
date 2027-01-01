@@ -1,188 +1,217 @@
-// ── Combat Module ──────────────────────────────────────────────────────────
+// All durations use simulation seconds. Timers stop when the dungeon is paused.
 const Combat = {
-  start(player, enemy) {
-    Sound.play(enemy.isBoss ? 'boss_appear' : 'combat_start');
-    return {
-      player, enemy,
-      log: [enemy.isBoss ? `⚠ BOSS: ${enemy.name}!` : `Encountered ${enemy.name}!`],
-      phase: 'player',
-      enemyStunned: false,
-    };
+  distance(a,b) { return Math.hypot(a.x-b.x,a.y-b.y); },
+
+  nearby(gs,radius) {
+    const p=gs.player;
+    return gs.enemies.filter(e => e.alive && Combat.distance(p,e)<=radius &&
+      Dungeon.clearPath(gs.map,p,e)).sort((a,b)=>Combat.distance(p,a)-Combat.distance(p,b));
   },
 
-  // ── Player Actions ────────────────────────────────────────────────────────
-  playerAttack(c, gs) {
-    const { player: p, enemy: e } = c;
-    const msgs = [];
-    msgs.push(...Player.tickStatus(p));
-    if(p.hp <= 0) { c.phase = 'defeat'; c.log.push(...msgs); return; }
-
-    const weapon = p.equipment.weapon;
-    let dmg = Math.max(1, Player.getEffectiveAtk(p) - e.def);
-    let crit = false;
-    if(p.critNext) { dmg = Math.floor(dmg * 2); crit = true; p.critNext = false; }
-    if(p.blocking) { }
-
-    // Hit flash + damage number on enemy
-    gs.hitFlash = { targetId: e.id, timer: 10, color: '#f44' };
-    gs.damageNums.push({ x: e.x, y: e.y, val: dmg, color: crit ? '#fd0' : '#f88', timer: 50, vy: -0.8 });
-
-    Sound.play(crit ? 'crit' : 'enemy_hit');
-    msgs.push(crit ? `CRIT! ${p.name} hits ${e.name} for ${dmg}!` : `${p.name} attacks for ${dmg}.`);
-    e.hp = Math.max(0, e.hp - dmg);
-
-    if(weapon?.effect) Combat._applyEffect(e, weapon.effect, msgs, p, gs);
-
-    if(e.isBoss && !e.inPhase2 && e.hp <= Math.floor(e.maxHp * 0.5)) {
-      e.inPhase2 = true;
-      msgs.push(`⚡ ${e.name} transforms! Phase 2!`);
-      e.atk = Math.floor(e.atk * 1.2);
-    }
-
-    if(e.hp <= 0) { e.alive = false; c.phase = 'victory'; msgs.push(`${e.name} defeated!`); Sound.play('enemy_death'); }
-    c.log.push(...msgs);
-    if(c.phase === 'player') c.phase = 'enemy';
+  fx(gs,origin,type,color,radius=0,duration=0.32,extra={}) {
+    gs.effects.push({x:origin.x,y:origin.y,type,color,radius,duration,time:duration,...extra});
   },
 
-  playerSkill(c, gs) {
-    const { player: p, enemy: e } = c;
-    const cls = CLASSES[p.classId];
-    const msgs = [];
-    msgs.push(...Player.tickStatus(p));
-    if(p.hp <= 0) { c.phase = 'defeat'; c.log.push(...msgs); return; }
+  label(gs,actor,text,color) {
+    Combat.fx(gs,actor,'label',color,0,0.64,{text});
+  },
 
-    if(p.skillCd > 0) {
-      msgs.push(`Skill on cooldown (${p.skillCd} turns).`);
-      c.log.push(...msgs); c.phase = 'enemy'; return;
+  damageEnemy(gs,e,damage,color='#ffe3ac') {
+    if(!e.alive) return;
+    e.hp=Math.max(0,e.hp-damage);
+    e.flash=0.11;
+    e.spotted=true;
+    Combat.label(gs,e,'−'+damage,color);
+    if(e.hp===0) {
+      e.alive=false;
+      gs.meta.totalKills++;
+      Combat.fx(gs,e,'sparks','#ffb25d',0.92);
+      Sound.play('enemy_death');
+      const levels=Player.gainXP(gs.player,e.xp);
+      if(levels.length) {
+        Sound.play('level_up');
+        UI.notify(gs,'Level '+gs.player.level+'  ·  Upgrade when ready');
+      } else if(e.isBoss) UI.notify(gs,'Boss defeated  ·  Stairs unlocked');
+      else UI.notify(gs,e.name+'  ·  +'+e.xp+' XP',1.1);
+    } else if(e.isBoss && !e.inPhase2 && e.hp<=e.maxHp*0.5) {
+      e.inPhase2=true;
+      e.atk=Math.floor(e.atk*1.2);
+      Sound.play('boss_appear');
+      UI.notify(gs,e.name+'  ·  Phase II');
     }
+  },
 
-    p.skillCd = cls.skill.cd;
-    Sound.play('skill_' + p.classId);
+  attack(gs) {
+    const p=gs.player, cls=CLASSES[p.classId];
+    if(p.attackCd>0 || p.dash>0) return;
+    const targets=Combat.nearby(gs,cls.reach);
+    const target=targets[0];
+    const angle=target ? Math.atan2(target.y-p.y,target.x-p.x) : p.facing;
+    const mage=p.classId==='mage';
+    const arc=p.classId==='warrior' ? 1.32 : 0.72;
+    p.attackCd=cls.interval;
+    if(mage) {
+      const range=target ? Combat.distance(p,target) : cls.reach;
+      let length=0;
+      while(length+0.1<range && Dungeon.walkable(gs.map,p.x+Math.cos(angle)*(length+0.1),
+        p.y+Math.sin(angle)*(length+0.1))) length+=0.1;
+      Combat.fx(gs,p,'bolt','#89eaff',length,0.19,{angle});
+    } else Combat.fx(gs,p,'slash',p.critNext?'#ffa359':'#fff1c4',cls.reach,0.19,{angle,arc});
+    Sound.play(target ? (p.critNext ? 'crit' : 'enemy_hit') : 'attack');
 
-    if(cls.skill.effect === 'block') {
-      p.blocking = true;
-      msgs.push('Shieldwall! Next attack blocked.');
-    } else if(cls.skill.effect === 'stun_crit') {
-      c.enemyStunned = true; p.critNext = true;
-      msgs.push('Smoke Bomb! Enemy stunned & next hit crits!');
-    } else if(cls.skill.effect === 'magic_burst') {
-      const dmg = 45 + Math.floor(Math.random() * 16) + Math.floor(Player.getEffectiveAtk(p) * 0.5);
-      gs.hitFlash = { targetId: e.id, timer: 14, color: '#88f' };
-      gs.damageNums.push({ x: e.x, y: e.y, val: dmg, color: '#88f', timer: 60, vy: -1.0 });
-      msgs.push(`Arcane Burst deals ${dmg} MAGIC damage!`);
-      e.hp = Math.max(0, e.hp - dmg);
-      if(e.isBoss && !e.inPhase2 && e.hp <= Math.floor(e.maxHp * 0.5)) {
-        e.inPhase2 = true; msgs.push(`⚡ ${e.name} enters Phase 2!`); e.atk = Math.floor(e.atk * 1.2);
+    for(const e of targets) {
+      const bearing=Math.atan2(e.y-p.y,e.x-p.x);
+      if(Math.cos(bearing-angle)<Math.cos(arc)) continue;
+      let damage=Math.max(1,Player.getEffectiveAtk(p)-(mage?Math.floor(e.def/2):e.def));
+      if(p.critNext) { damage*=2; p.critNext=false; }
+      const effect=p.equipment.weapon?.effect;
+      if(effect==='drain') p.hp=Math.min(p.maxHp,p.hp+Math.min(3,e.hp));
+      if(['burn','poison'].includes(effect)) Combat.afflict(e,effect);
+      if(['stun','freeze'].includes(effect) && !e.resist) {
+        Combat.stun(e,0.75);
+        e.resist=2.5;
       }
-      if(e.hp <= 0) { e.alive = false; c.phase = 'victory'; msgs.push(`${e.name} defeated!`); Sound.play('enemy_death'); }
+      Combat.damageEnemy(gs,e,damage,mage?'#93e9ff':'#ffe3ac');
+      if(mage) break;
     }
-
-    c.log.push(...msgs);
-    if(c.phase === 'player') c.phase = 'enemy';
   },
 
-  playerItem(c, item, gs) {
-    const { player: p, enemy: e } = c;
-    const msgs = [];
-    msgs.push(...Player.tickStatus(p));
-    if(p.hp <= 0) { c.phase = 'defeat'; c.log.push(...msgs); return; }
-
-    const result = Player.useConsumable(p, item, true);
-    msgs.push(result.msg);
-    if(result.flee) { Sound.play('flee'); c.phase = 'flee'; c.log.push(...msgs); return; }
-    if(result.damage) {
-      gs.hitFlash = { targetId: e.id, timer: 10, color: '#f84' };
-      gs.damageNums.push({ x: e.x, y: e.y, val: result.damage, color: '#f84', timer: 50, vy: -0.8 });
-      e.hp = Math.max(0, e.hp - result.damage);
-      if(e.hp <= 0) { e.alive = false; c.phase = 'victory'; msgs.push(`${e.name} defeated!`); Sound.play('enemy_death'); }
-    }
-    c.log.push(...msgs);
-    if(c.phase === 'player') c.phase = 'enemy';
+  stun(e,time) {
+    e.stun=e.isBoss ? time*0.5 : time;
+    e.windup=null;
   },
 
-  // ── Enemy Turn ────────────────────────────────────────────────────────────
-  enemyTurn(c, gs) {
-    const { player: p, enemy: e } = c;
-    const msgs = [];
-    if(c.phase !== 'enemy') return;
-    if(p.skillCd > 0) p.skillCd--;
-
-    if(c.enemyStunned) {
-      msgs.push(`${e.name} is stunned!`); c.enemyStunned = false;
-      c.phase = 'player'; c.log.push(...msgs); return;
+  skill(gs) {
+    const p=gs.player, skill=CLASSES[p.classId].skill;
+    if(p.skillCd>0) return;
+    const targets=Combat.nearby(gs,3.25);
+    if(skill.effect==='magic_burst' && !targets.length) {
+      UI.notify(gs,'Move closer to cast',0.9);
+      return;
     }
-
-    let tookDmg = false;
-    if(e.isBoss) {
-      const avail = e.skills.filter(s => !s.phase2Only || (s.phase2Only && e.inPhase2));
-      let r = Math.random(), cumul = 0, skill = avail[avail.length - 1];
-      for(const s of avail) { cumul += s.prob; if(r <= cumul) { skill = s; break; } }
-
-      if(skill.hits > 1) {
-        for(let h = 0; h < skill.hits; h++) {
-          const hd = Math.max(1, Math.floor(e.atk * skill.dmgMult) - (skill.ignoreArmor ? 0 : Player.getEffectiveDef(p)));
-          if(p.blocking) { msgs.push(`Hit ${h+1} blocked!`); p.blocking = false; }
-          else { p.hp = Math.max(0, p.hp - hd); msgs.push(`${skill.name} hit ${h+1}: ${hd}!`); tookDmg = true; }
-        }
-      } else {
-        let hd = Math.max(1, Math.floor(e.atk * skill.dmgMult) - (skill.ignoreArmor ? 0 : Player.getEffectiveDef(p)));
-        if(p.blocking) { msgs.push(`${skill.name} — Blocked!`); p.blocking = false; hd = 0; }
-        else {
-          p.hp = Math.max(0, p.hp - hd);
-          msgs.push(`${e.name} uses ${skill.name} for ${hd}!`); tookDmg = true;
-        }
-        if(skill.effect) Combat._applyEffect(p, skill.effect, msgs, null, gs);
-      }
+    p.skillCd=skill.cd;
+    Sound.play('skill_'+p.classId);
+    if(skill.effect==='block') {
+      p.guard=1.6;
+      Combat.fx(gs,p,'ring','#73edff',1.45);
+    } else if(skill.effect==='stun_crit') {
+      p.critNext=true;
+      targets.forEach(e=>Combat.stun(e,1.5));
+      Combat.fx(gs,p,'ring','#d1a1ff',3.25);
     } else {
-      const dmg = Math.max(1, e.atk - Player.getEffectiveDef(p));
-      if(p.blocking) { msgs.push(`${e.name} attacks — Blocked!`); p.blocking = false; }
-      else {
-        p.hp = Math.max(0, p.hp - dmg);
-        msgs.push(`${e.name} attacks for ${dmg}.`); tookDmg = true;
-        if(e.effect) Combat._applyEffect(p, e.effect, msgs, null, gs);
+      Combat.fx(gs,p,'ring','#89deff',3.25);
+      for(const e of targets) Combat.damageEnemy(gs,e,
+        45+Math.floor(Math.random()*16)+Math.floor(Player.getEffectiveAtk(p)/2),'#89deff');
+    }
+  },
+
+  useItem(gs,item) {
+    const p=gs.player;
+    const targets=Combat.nearby(gs,3.5);
+    if(['bomb_30','flee'].includes(item.effect) && !targets.length) {
+      UI.notify(gs,'No enemies nearby  ·  Item kept');
+      return;
+    }
+    const result=Player.useConsumable(p,item);
+    UI.notify(gs,result.msg);
+    if(item.effect==='bomb_30') {
+      Combat.fx(gs,p,'ring','#ff994c',3.5);
+      targets.forEach(e=>Combat.damageEnemy(gs,e,30));
+    }
+    if(item.effect==='flee') {
+      targets.forEach(e=>Combat.stun(e,2));
+      p.invulnerable=1;
+      Combat.fx(gs,p,'ring','#c3c8ff',3.5);
+    }
+  },
+
+  afflict(actor,effect) {
+    const effects=actor.statusEffects ??= {};
+    if(effects[effect] || (effect==='curse' && actor.equipment?.ring?.effect==='curse_immune')) return;
+    effects[effect]={ticks:effect==='curse'?4:3,next:1};
+  },
+
+  tickEffects(gs,actor,dt) {
+    for(const [key,status] of Object.entries(actor.statusEffects || {})) {
+      status.next-=dt;
+      if(status.next>0) continue;
+      status.next+=1;
+      if(--status.ticks<=0) delete actor.statusEffects[key];
+      const dmg={poison:4,burn:5,curse:3}[key];
+      if(actor===gs.player) {
+        const loss=Math.min(actor.hp-1,dmg);
+        actor.hp-=loss;
+        if(loss>0) Combat.label(gs,actor,'−'+loss,'#c8ff86');
+      } else Combat.damageEnemy(gs,actor,dmg,'#c8ff86');
+      if(!actor.hp) return;
+    }
+  },
+
+  // Fix the strike location at the beginning of the tell. Moving out dodges it.
+  prepare(e,p) {
+    let skill={name:e.name,dmgMult:1,hits:1,effect:e.effect};
+    if(e.isBoss) {
+      const choices=e.skills.filter(s=>!s.phase2 || e.inPhase2);
+      let roll=Math.random()*choices.reduce((total,s)=>total+s.prob,0);
+      skill=choices.find(s=>(roll-=s.prob)<=0) || choices[0];
+    }
+    const nova=skill.name==='Dark Nova';
+    const duration=nova ? 1.05 : e.isBoss ? 0.79 : e.range>2 ? 0.77 : 0.45;
+    e.windup={...skill,x:p.x,y:p.y,radius:nova ? 2.45 : e.isBoss ? 1.36 : 0.92,
+      duration,time:duration};
+  },
+
+  strike(gs,e) {
+    const p=gs.player, w=e.windup;
+    Combat.fx(gs,w,'ring','#ff655e',w.radius,0.21);
+    if(Combat.distance(p,w)<=w.radius && Dungeon.clearPath(gs.map,e,p)) {
+      if(p.guard>0) Combat.label(gs,p,'BLOCK','#7af6ff');
+      else if(!p.invulnerable) {
+        let dmg=Math.max(1,Math.floor(e.atk*w.dmgMult)-(w.ignoreArmor?0:Player.getEffectiveDef(p)));
+        if(['drain','lifedrain'].includes(w.effect)) {
+          const drain=Math.min(p.hp,Math.max(3,Math.floor(p.hp*(w.effect==='drain'?0.1:0.15))));
+          dmg+=drain;
+          e.hp=Math.min(e.maxHp,e.hp+drain);
+        } else if(w.effect) Combat.afflict(p,w.effect);
+        p.hp=Math.max(0,p.hp-dmg);
+        p.invulnerable=0.26;
+        p.flash=0.15;
+        Combat.label(gs,p,'−'+dmg,'#ff8d87');
+        Sound.play('player_hit');
       }
     }
-
-    if(tookDmg) {
-      Sound.play('player_hit');
-      // Player hit flash shown via gs
-      gs.playerHitFlash = 10;
-    }
-
-    if(p.hp <= 0) c.phase = 'defeat';
-    else c.phase = 'player';
-    c.log.push(...msgs);
-  },
-
-  _applyEffect(target, effect, msgs, attacker, gs) {
-    if(!effect) return;
-    const se = target.statusEffects;
-    if(effect === 'poison' && se && !se.poison) {
-      se.poison = { turns: 3 }; msgs.push('Poisoned! (3 turns)'); Sound.play('curse');
-    } else if(effect === 'burn' && se && !se.burn) {
-      se.burn = { turns: 3 }; msgs.push('Burning! (3 turns)');
-    } else if(effect === 'curse' && se) {
-      const ring = target.equipment?.ring;
-      if(ring?.effect === 'curse_immune') { msgs.push('Curse warded off!'); return; }
-      se.curse = { turns: 4 }; msgs.push('Cursed! (4 turns)'); Sound.play('curse');
-    } else if(effect === 'drain') {
-      const d = Math.max(3, Math.floor((target.hp || 0) * 0.1));
-      if(target.hp !== undefined) target.hp = Math.max(0, target.hp - d);
-      if(attacker) attacker.hp = Math.min(attacker.maxHp, attacker.hp + d);
-      msgs.push(`Drained ${d} HP!`);
-    } else if(effect === 'lifedrain') {
-      const d = Math.max(5, Math.floor((target.hp || 0) * 0.15));
-      if(target.hp !== undefined) target.hp = Math.max(0, target.hp - d);
-      if(attacker) attacker.hp = Math.min(attacker.maxHp, attacker.hp + d);
-      msgs.push(`Life drained ${d} HP!`);
-    } else if(effect === 'stun') {
-      msgs.push(`${target.name || 'Target'} stunned!`);
+    if(--w.hits>0) { w.time=w.duration=0.33; }
+    else {
+      e.windup=null;
+      e.recovery=e.inPhase2 ? 0.58 : e.isBoss ? 1.05 : 0.88;
     }
   },
 
-  getRewards(c) {
-    const lvMsgs = Player.gainXP(c.player, c.enemy.xp);
-    if(lvMsgs.length > 0) Sound.play('level_up');
-    return { xp: c.enemy.xp, levelMsgs: lvMsgs };
+  updateEnemy(gs,e,dt) {
+    Combat.tickEffects(gs,e,dt);
+    if(!e.alive) return;
+    for(const key of ['flash','stun','resist','recovery']) e[key]=Math.max(0,(e[key]||0)-dt);
+    if(e.stun>0) return;
+    if(e.windup) {
+      e.windup.time-=dt;
+      if(e.windup.time<=0) Combat.strike(gs,e);
+      return;
+    }
+    const p=gs.player;
+    const cost=gs.distance[Math.round(e.y)*Dungeon.MAP_W+Math.round(e.x)];
+    if(cost<0 || cost>12) { e.spotted=false; return; }
+    const d=Combat.distance(e,p);
+    if(!e.spotted) {
+      if(d>Dungeon.VISION || !Dungeon.clearPath(gs.map,e,p)) return;
+      e.spotted=true;
+      if(e.isBoss) Sound.play('boss_appear');
+    }
+    e.range=e.isBoss ? 2.35 : ['lich','dragon'].includes(e.sprite) ? 4.1 : 1.15;
+    if(d<=e.range && Dungeon.clearPath(gs.map,e,p)) {
+      if(!e.recovery) Combat.prepare(e,p);
+    } else {
+      const speed={rat:2.65,spider:2.8,zombie:1.5,golem:1.55,vampire:2.9}[e.sprite] || 2.15;
+      Dungeon.chase(gs,e,speed*(e.inPhase2?1.35:1)*dt);
+    }
   },
 };
