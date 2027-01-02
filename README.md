@@ -1,6 +1,6 @@
 # Depths of Karath
 
-A mobile-first, real-time dungeon crawler. Explore ten procedurally generated floors, fight the Bone Colossus on floor 5, and defeat Karath the Undying on floor 10. Step onto the gold stairs to descend. Boss floors stay locked until the boss falls.
+A mobile-first, real-time dungeon crawler. Explore ten procedurally generated floors, fight the Bone Colossus on floor 5, and defeat Karath the Undying on floor 10. Step through the gold portal to descend. Boss floors stay locked until the boss falls.
 
 [Play the published version](https://Ashblake010.github.io/depths-of-karath/)
 
@@ -20,6 +20,7 @@ Keep moving while you attack. Hold **Attack** to aim at the nearest foe in reach
 | Pause and manage gear | Bag | X or Esc |
 | Spend level points | Upgrade | L |
 | View explored floor | Tap the minimap | M |
+| Enter a nearby Rift | Enter Rift | R |
 
 On a phone, keep holding Attack and slide the same thumb onto Dash or Skill to trigger it. Keep steering with your other thumb. Slide back onto Attack to repeat the gesture.
 
@@ -27,9 +28,23 @@ Every new run starts with a small health potion. Quick heal uses the smallest po
 
 Tap or click to select menu options. In the bag, select an item to see its stats, then equip, use or drop it. Walk back over dropped items to pick them up. The top row lets you mute sound effects, resume or save and exit to the title screen.
 
+## Rift Trials
+
+On floors **2, 6 and 9**, look for a violet gate in the starting room. Tap **Enter Rift** nearby or press **R**. Walk past it to skip the trial. The violet diamond on the map marks the way back while the gate is open.
+
+Each trial has three waves. Glowing circles show where enemies will arrive. Keep attacking and moving between waves. The Rift Knight closes each trial with a charge, a fan of shards and a strike aimed at your last position. Below half health, the Knight fires seven shards and the strike covers more ground.
+
+| Floor | Relic | Effect for the rest of the run |
+| --- | --- | --- |
+| 2 | Ember | Dashing through an enemy deals 65% of your attack, rounded up, once per enemy per dash. |
+| 6 | Echo | Landing a finisher cuts 1.25 seconds from your remaining skill cooldown. |
+| 9 | Aegis | A violet shield absorbs the next unguarded hit. It recharges after 12 seconds of play. |
+
+Winning returns you to the same spot on the original floor. You keep your health, items and experience. To retreat, open the bag with no item selected and pick **Abandon Rift**. This closes that gate and forfeits its relic. Death still ends the run. Saving inside a trial keeps the current wave and the suspended floor.
+
 ## The map and Warden hunts
 
-The map remembers where you’ve been. Walls block sight. Tap an explored path to pin it and follow the gold arrows back. Cyan marks your position, orange marks visible foes, purple marks known loot and gold marks the exit. Stairs stay sealed while a floor boss is alive.
+The map remembers where you’ve been. Walls block sight. Tap an explored path to pin it and follow the gold arrows back. Cyan marks your position, orange marks visible foes, purple marks known loot and gold marks the exit. Portals stay sealed while a floor boss is alive.
 
 On floors 1, 4 and 7, tap the turquoise diamond on the map to track an optional Warden. Only the known part of the route appears. Watch for a fan of shots followed by a ground attack. You can leave without fighting. Skipping a hunt leaves later hunts available.
 
@@ -78,14 +93,14 @@ Run the simulation tests with Node.js 18 or later.
 node --test tests/realtime.test.cjs
 ```
 
-For a longer playtest, run the controller with ten seeded starts per class. It knows the floor layout, spends upgrade points, uses skills and picks equipment automatically. Each run reports the seed, class, outcome, floor, level, HP, kills, dashes, simulated seconds and Wisp rank. Combine the optional flags `no-dash`, `hunt` and `veteran` to compare routes and modes.
+For a longer playtest, run the controller with ten seeded starts per class. It knows the floor layout, spends upgrade points, uses skills and picks equipment automatically. Each run reports the seed, class, outcome, floor, level, HP, kills, dashes, simulated seconds, Wisp rank and relic count. Combine the optional flags `no-dash`, `hunt`, `rifts` and `veteran` to compare routes and modes.
 
 ```sh
 node tests/run-simulation.cjs 10
 node tests/run-simulation.cjs 10 no-dash
-node tests/run-simulation.cjs 10 hunt veteran
+node tests/run-simulation.cjs 10 hunt veteran rifts
 ```
 
-Run `node tests/run-simulation.cjs 2000 layouts` to check procedural floors for unreachable exits and items, overlapping enemies, missing Wardens or misplaced bosses.
+Run `node tests/run-simulation.cjs 2000 layouts` to check procedural floors for unreachable exits and items, overlapping enemies, missing Rift gates or Wardens or misplaced bosses.
 
-For the optional browser checks, run `node tests/mobile.cjs` with Playwright and Chromium installed. Set `CHROMIUM_PATH` to use a local Chromium executable. These checks cover touch controls, simultaneous inputs, healing, pins, save and reload, sound settings, and keyboard focus at four screen sizes.
+For the optional browser checks, run `node tests/mobile.cjs` with Playwright and Chromium installed. Set `CHROMIUM_PATH` to use a local Chromium executable. These checks cover touch controls, simultaneous inputs, healing, pins, save and reload, sound settings, Rift entry and retreat, and keyboard focus at four screen sizes.

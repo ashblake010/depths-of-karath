@@ -35,7 +35,7 @@ const UI = {
       if(UI.stick?.id===e.pointerId) UI.releaseStick();
     };
 
-    for(const [action,label] of Object.entries({attack:'Attack',skill:'Skill',dash:'Dash',heal:'Heal',inv:'Bag',level:'Upgrade'})) {
+    for(const [action,label] of Object.entries({attack:'Attack',skill:'Skill',dash:'Dash',heal:'Heal',inv:'Bag',level:'Upgrade',rift:'Enter Rift'})) {
       const btn=document.createElement('button');
       btn.id='btn-'+action;
       btn.setAttribute('aria-label',label);
@@ -63,13 +63,14 @@ const UI = {
         if(UI.attackPointer===e.pointerId) UI.attackPointer=null;
       };
     }
+    UI.rift=document.getElementById('btn-rift');
     UI.attack=document.getElementById('btn-attack');
     UI.heal=document.getElementById('btn-heal');
     UI.upgrade=document.getElementById('btn-level');
     UI.cooldowns=['skill','dash'].map(id=>document.getElementById('btn-'+id));
     const bindings={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',
       KeyW:'up',KeyS:'down',KeyA:'left',KeyD:'right',Space:'attack',KeyZ:'skill',
-      ShiftLeft:'dash',ShiftRight:'dash',KeyX:'inv',Escape:'back',KeyL:'level',KeyM:'map',KeyQ:'heal'};
+      ShiftLeft:'dash',ShiftRight:'dash',KeyX:'inv',Escape:'back',KeyL:'level',KeyM:'map',KeyQ:'heal',KeyR:'rift'};
     window.addEventListener('keydown',e=>{
       const action=bindings[e.code];
       if(!action || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -125,6 +126,7 @@ const UI = {
       UI.attack.classList.toggle('charged',ready);
       UI.attack.lastChild.textContent=ready?'Finish':'Attack';
     }
+    UI.rift.hidden=!Rifts.near(Game.gs);
     UI.upgrade.hidden=!p.pendingPoints;
     if(p.pendingPoints && UI.points!==p.pendingPoints) {
       UI.points=p.pendingPoints;
@@ -136,6 +138,7 @@ const UI = {
       if(btn.lastChild.textContent===text) return;
       btn.lastChild.textContent=text;
       btn.classList.toggle('cooling',left>0);
+      btn.style.setProperty('--left',100*left/(i?1.45:CLASSES[p.classId].skill.cd)+'%');
     });
   },
 

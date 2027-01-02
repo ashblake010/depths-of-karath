@@ -27,11 +27,11 @@ const Scenery = {
       paint(x,y,w-1,h-1,theme.stone);
       paint(x,y,w-1,h-1,wall?'#08091b48':'#09091b1c');
       paint(x,y,w-1,h-1,['#efe8cd07','#83687809','#0404090f'][random(3)]);
-      paint(x,y,w-1,wall?2:1,wall?'#ded3db47':'#dccbd120');
+      paint(x,y,w-1,wall?2:1,wall?'#ded3db85':'#dccbd138');
       paint(x,y+1,1,h-2,'#ffffff12');
-      paint(x+1,y+h-3,w-2,2,'#07061a30');
-      if(random(4)===0) paint(x,y,2,2,'#151324');
-      for(let i=0;i<w*h/50;i++) {
+      paint(x+1,y+h-4,w-2,3,'#07061a30');
+      if(random(4)===0) paint(x,y,3,3,'#151324');
+      for(let i=0;i<w*h/31;i++) {
         const a=x+random(w-5)+1, b=y+random(h-4)+1;
         paint(a,b,1+random(3),1,i%3?'#08091b30':'#fff9df17');
       }
@@ -45,7 +45,7 @@ const Scenery = {
       paint(0,1,48,3,'#170f2e66');
       paint(46,0,2,4,'#0a0a17');
       paint(0,41,48,7,'#06051585');
-      if(variant===3 || variant===6) {
+      if(theme.name==='The Hollow Keep' && (variant===3 || variant===6)) {
         for(let x=2;x<45;x+=4) {
           const n=random(16);
           paint(x,3,3,n,'#294c41');
@@ -70,6 +70,14 @@ const Scenery = {
           paint(x+1,y+2,2,1,'#e8d7c21c');
         }
       }
+      if(variant===4 || variant===8) {
+        for(const side of [0,1]) {
+          const x=side*37+3;
+          paint(x,x,8,2,'#c7af852d');
+          paint(x,x,2,8,'#c7af852d');
+          paint(x+4,x+4,3,3,theme.trim+'77');
+        }
+      }
       if(variant===7) {
         for(let i=0;i<13;i++) {
           const x=30+random(16),y=4+random(16);
@@ -80,23 +88,86 @@ const Scenery = {
     return canvas;
   },
 
-  banner(x,y,tile,theme) {
+  // Geometry first, then wall dressing, so a lamp can cast light over
+  // adjoining stones. Keep all props on the non-walkable side of the rim.
+  dressing(gs,fixtures,tile,theme) {
     const {ctx}=Renderer;
+    const region=gs.trial || gs.floor===10?3:gs.floor>=6?2:gs.floor>=3?1:0;
+    const columns=['column','statue','basalt','obelisk'];
+    const lamps=['torch','soul','furnace','violet'];
+    const accents=['banner','crystals','ruby','violet'];
+    const debris=['barrels','bones','basalt','obelisk'];
+    for(const {x,y,kind,light} of fixtures) {
+      const key=[columns,lamps,accents,debris][kind][region];
+      const lamp=kind===1 || key==='violet';
+      const size=tile*[1.46,1.21,1,0.92][kind];
+      const f=Math.sin(gs.time*7+x)*0.06+Math.sin(gs.time*13+y)*0.04;
+      if(lamp) Renderer.glow(x,y,tile*(2.3+f),theme.fire+'87');
+      ctx.globalAlpha=Math.min(1,light+0.38);
+      Renderer.drawSprite(key,x-size/2,y+tile*0.48-size,size,size);
+      ctx.globalAlpha=1;
+      if(lamp) {
+        Renderer.glow(x,y-tile*0.43,tile*(0.66+f),theme.fire+'88');
+        for(let i=0;i<3;i++) {
+          const n=(gs.time*0.85+i/3+x)%1;
+          Renderer.rect(x+Math.sin(n*7+i)*5,y-(0.44+n)*tile,2,2,'#ffe9ad',1-n);
+        }
+      }
+    }
+  },
+
+  portal(x,y,tile,time,rift=false) {
+    const color=rift?'#ca72ff':'#ffcc5a';
+    Renderer.glow(x,y,tile*1.65,color+'88');
+    const size=tile*1.55;
+    Renderer.drawSprite(rift?'gate':'exit',x-size/2,y-tile*1.04,size,size);
+    const ctx=Renderer.ctx;
     ctx.save();
-    ctx.translate(x+tile/2,y+tile*0.12);
-    ctx.scale(tile/32,tile/32);
-    Renderer.rect(-10,0,20,2,'#a58261');
-    Renderer.rect(-7,2,14,20,'#27132a');
-    Renderer.rect(-6,2,12,18,'#702944');
-    for(let i=0;i<6;i++) Renderer.rect(-6+i,20+i,12-i*2,1,'#702944');
-    Renderer.rect(-5,2,1,17,'#c56055');
-    Renderer.rect(4,2,1,17,'#c56055');
-    Renderer.rect(-1,6,2,11,'#e6bf84');
-    ctx.translate(0,10); ctx.rotate(Math.PI/4);
-    Renderer.rect(-3,-3,6,6,'#ffca84');
-    Renderer.rect(-2,-2,4,4,theme.stone);
-    Renderer.rect(-1,-1,2,2,theme.fire);
+    ctx.translate(x,y-tile*0.12);
+    ctx.rotate(-time*2.6);
+    for(let i=0;i<3;i++) {
+      ctx.rotate(Math.PI*2/3);
+      ctx.beginPath();
+      ctx.arc(0,0,tile*0.31,0,1.24);
+      ctx.strokeStyle='#fff7e696'; ctx.lineWidth=1.6; ctx.stroke();
+    }
     ctx.restore();
+  },
+
+  rift(gs,sx,sy,tile) {
+    const {ctx}=Renderer;
+    if(gs.gate && gs.visible[gs.gate.y*Dungeon.MAP_W+gs.gate.x]) {
+      const x=sx(gs.gate),y=sy(gs.gate);
+      if(Art.frames.gate) Scenery.portal(x,y,tile,gs.time,true);
+      else Renderer.circle(x,y,tile*0.53,'#edbaff',3,1,'#6224aa');
+      Renderer.heading('RIFT',x,y-tile*1.12,11,'#f3ceff','monospace');
+    }
+    if(!gs.trial) return;
+    const center={x:25,y:25};
+    ctx.save();
+    ctx.translate(sx(center),sy(center));
+    ctx.rotate(gs.time*0.12);
+    const r=tile*3.65;
+    Renderer.circle(0,0,r,'#dda2ff5e',2);
+    Renderer.circle(0,0,r*0.93,'#a879ff69',1);
+    Renderer.circle(0,0,r*0.46,'#d881ff55',1,1,'#09072644');
+    for(let i=0;i<12;i++) {
+      ctx.rotate(Math.PI/6);
+      ctx.beginPath();
+      ctx.moveTo(-r*0.23,r*0.85);
+      ctx.lineTo(0,r*0.46);
+      ctx.lineTo(r*0.23,r*0.85);
+      ctx.stroke();
+      Renderer.rect(-2,r*0.96-2,4,4,'#ffcefda6');
+    }
+    ctx.restore();
+    for(const spot of gs.trial.spawns||[]) {
+      const x=sx(spot),y=sy(spot);
+      Renderer.glow(x,y,tile*1.1,'#9b41ffdb');
+      Renderer.circle(x,y,tile*0.56,'#edbdff',2,1,'#270c38ad');
+      Renderer.circle(x,y,tile*0.46,'#fff4ff',3,1-gs.trial.delay/1.2);
+      Renderer.heading('✦',x,y+6,19,'#ffddff');
+    }
   },
 
   // Arrival seal, treasure room inlay and a distinct sigil for the two bosses.
@@ -130,6 +201,11 @@ const Scenery = {
   },
 
   exit(x,y,tile,locked,time) {
+    if(!locked && Art.frames.exit) {
+      Scenery.portal(x,y,tile,time);
+      Renderer.heading('EXIT',x,y-tile*1.12,11,'#ffe79d','monospace');
+      return;
+    }
     const color=locked?'#ff745d':'#ffcf79';
     Renderer.glow(x,y,tile*1.2,color+'73');
     Renderer.circle(x,y,tile*0.56,color,2,1,'#1b1125');

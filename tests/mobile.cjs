@@ -17,6 +17,7 @@ async function check(browser,width,height) {
   }
   await page.goto(pathToFileURL(path.join(__dirname,'../index.html')).href);
   await page.waitForFunction('Renderer.loaded===Renderer.total');
+  assert.ok(await evaluate('Object.keys(Art.frames).length===38 && !!Art.frames.knight'));
   const [w,h]=await evaluate('[Game.canvas.width,Game.canvas.height]');
   await tap(w/2,h*0.69+24);
   await tap(w*0.84,h-30);
@@ -84,6 +85,24 @@ async function check(browser,width,height) {
   await page.keyboard.up('w');
   await page.keyboard.press('Escape');
   assert.equal(await evaluate('Game.gs.scene'),'dungeon');
+  if(width===320) {
+    await evaluate("Game.enterFloor(1);Game.gs.player.pendingPoints=0");
+    await tap(65,92);
+    assert.equal(await evaluate("Game.gs.scene"),"map");
+    await page.keyboard.press("Escape");
+  }
+  await evaluate('Game.enterFloor(2)');
+  await page.tap('#btn-rift');
+  await page.waitForFunction('Game.gs.trial?.wave===1 && Game.gs.enemies.length===2');
+  await page.tap('#btn-inv');
+  await tap(w-40,24);
+  await page.reload();
+  await page.waitForFunction('Renderer.loaded===Renderer.total');
+  await tap(w/2,h*0.69+80);
+  assert.ok(await evaluate('Game.gs.trial.wave===1 && !Game.gs.gate'));
+  await page.tap('#btn-inv');
+  await tap(w/2,h-32);
+  assert.ok(await evaluate('Game.gs.scene==="dungeon" && !Game.gs.trial && !Game.gs.gate && !Game.gs.player.relics.length'));
   assert.deepEqual(errors,[]);
   await page.close();
   console.log('PASS',width,height);

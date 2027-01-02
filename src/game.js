@@ -82,7 +82,7 @@ const Game = {
     gs.fade=Math.max(0,gs.fade-dt);
     if(gs.notification) gs.notification.time-=dt;
     gs.effects=gs.effects.filter(f=>(f.time-=dt)>0);
-    for(const key of ['skillCd','attackCd','dashCd','invulnerable','guard','flash','swing','chainTime','wispCd'])
+    for(const key of ['skillCd','attackCd','dashCd','invulnerable','guard','flash','swing','chainTime','wispCd','aegisCd'])
       p[key]=Math.max(0,p[key]-dt);
     if(!p.chainTime) p.chain=0;
     for(const stat of ['atk','def']) {
@@ -100,8 +100,9 @@ const Game = {
     const x=p.x, y=p.y;
     if(p.dash>0) {
       Dungeon.move(gs,p,Math.cos(p.dashAngle)*14*dt,Math.sin(p.dashAngle)*14*dt,true);
+      Rifts.dash(gs);
       p.dash=Math.max(0,p.dash-dt);
-      Combat.fx(gs,p,'trail','#8aeaff',0.32,0.15);
+      Combat.fx(gs,p,'trail','#8aeaff',0.48,0.18,{angle:p.dashAngle});
     } else Dungeon.move(gs,p,dir.x*speed*dt,dir.y*speed*dt);
     const moved=Math.hypot(x-p.x,y-p.y);
     p.walking=moved>0;
@@ -124,6 +125,7 @@ const Game = {
       if(p.hp<=0) { Game.finish('gameOver'); return; }
     }
     gs.enemies=gs.enemies.filter(e=>e.alive);
+    if(gs.trial) Rifts.tick(gs,dt);
     if(gs.map[gs.tileY][gs.tileX]===T.STAIRS) {
       if(gs.enemies.some(e=>e.isBoss)) {
         if(changed) UI.notify(gs,'Defeat the boss to descend');
@@ -175,6 +177,7 @@ const Game = {
     if(action==='inv' || action==='back') Game.pause();
     if(action==='map') Game.setState('map');
     if(action==='level' && p.pendingPoints) Game.setState('levelUp');
+    if(action==='rift') Rifts.enter(gs);
     if(action==='heal') Game.quickHeal();
     if(action==='attack') UI.attackBuffer=0.16;
     if(action==='skill') Combat.skill(gs);
@@ -182,12 +185,15 @@ const Game = {
       const dir=UI.direction();
       Combat.onDash(gs);
       p.dashAngle=dir.x||dir.y ? Math.atan2(dir.y,dir.x) : p.facing;
+      p.dashId++;
       p.dash=0.15;
       p.invulnerable=0.29;
       p.dashCd=1.45;
       Sound.play('flee');
     }
   },
+
+  compactLayout(w,h) { return h<=520 && (w>520 || h<450); },
 
   handleTap(x,y) {
     Game.redraw=true;
@@ -212,7 +218,7 @@ const Game = {
         break;
       case 'dungeon':
         if((hit(W-41,81,62,62) && (W>=396 || !gs.enemies.some(e=>e.isBoss && e.spotted && e.alive))) ||
-           (gs.shrine && !gs.shrine.cleared && !gs.player.pendingPoints && H>520 && hit(65,78,116,40))) {
+           (gs.shrine && !gs.shrine.cleared && !gs.player.pendingPoints && !Game.compactLayout(W,H) && hit(65,78,116,40))) {
           Game.setState('map');
         }
         break;
@@ -243,6 +249,10 @@ const Game = {
           break;
         }
         const sel=gs.ui.inventorySelect;
+        if(gs.trial && sel<0 && hit(W/2,H-53,254,44)) {
+          Rifts.leave(gs,false);
+          break;
+        }
         if(sel>=0 && hit(W/2+69,H-48,124,40)) {
           // Leave dropped gear on the ground so it can be retrieved later.
           const [item]=gs.player.inventory.splice(sel,1);
@@ -310,6 +320,8 @@ const Game = {
     const gs=Game.gs;
     const dungeon=Dungeon.generate(floor);
     const {map,revealed,rooms,enemies,items,startX,startY}=dungeon;
+    gs.trial=null;
+    gs.gate=Rifts.place(dungeon,floor);
     gs.shrine=Hunts.place(dungeon,floor);
     if(gs.run.veteran) {
       for(const e of enemies) {
@@ -320,14 +332,14 @@ const Game = {
     gs.pin=null;
     Object.assign(gs,{floor,map,revealed,rooms,enemies,items,shots:[]});
     Object.assign(gs.player,{x:startX,y:startY,dash:0,invulnerable:0.6,chain:0,chainTime:0,swing:0});
-    Game.ready();
+    Game.ready(true);
     Game.pickup(gs);
     UI.notify(gs,floor===1?'Hold Attack  ·  Dash out of red circles':
       'Floor '+floor+'  ·  '+Dungeon.theme(floor).name,3);
     Game.saveGame();
   },
 
-  ready() {
+  ready(transition=false) {
     const gs=Game.gs;
     const p=gs.player;
     gs.tileX=gs.tileY=null;
@@ -338,10 +350,15 @@ const Game = {
     gs.notification=null;
     Object.assign(p,{flash:0,stride:0,walking:false});
     for(const key of ['facing','dash','dashCd','attackCd','guard','invulnerable','chain','chainTime','swing','wispRank','wispCd']) p[key]??=0;
+    p.relics??=[];
+    p.dashId??=0;
+    p.aegisCd??=0;
     p.regenTime??=1;
     p.bonusHp??=0;
     Dungeon.explore(gs);
-    Game.setState('dungeon');
+    // Keep held movement and attack contacts when crossing a threshold.
+    if(transition && gs.scene==='dungeon') UI.sync(p);
+    else Game.setState('dungeon');
   },
 
   finish(scene) {
@@ -366,7 +383,7 @@ const Game = {
     gs.autosave=0;
     const {player,floor,map,revealed,rooms,enemies,items}=gs;
     try {
-      localStorage.setItem('dok_save',JSON.stringify({version:5,player,floor,rooms,enemies,items,shots:gs.shots,
+      localStorage.setItem('dok_save',JSON.stringify({version:6,trial:gs.trial,gate:gs.gate,player,floor,rooms,enemies,items,shots:gs.shots,
         shrine:gs.shrine,pin:gs.pin,run:gs.run,time:gs.time,
         map:map.map(r=>Array.from(r)),revealed:revealed.map(r=>Array.from(r))}));
       localStorage.setItem('dok_meta',JSON.stringify(gs.meta));
@@ -384,7 +401,7 @@ const Game = {
     const gs=Game.gs;
     try {
       const {version,player,floor,map,revealed,rooms,enemies,items,shots=[],
-        shrine=null,pin=null,run=null,time=0}=JSON.parse(localStorage.getItem('dok_save'));
+        trial=null,gate=null,shrine=null,pin=null,run=null,time=0}=JSON.parse(localStorage.getItem('dok_save'));
       if(!version) {
         // Translate old action counts into seconds on the first resume.
         for(const status of Object.values(player.statusEffects)) {
@@ -399,7 +416,7 @@ const Game = {
           if(data) it.desc=data.desc;
         }
       }
-      Object.assign(gs,{player,floor,map,revealed,rooms,enemies,items,shots,shrine,pin,time,
+      Object.assign(gs,{player,floor,map,revealed,rooms,enemies,items,shots,trial,gate,shrine,pin,time,
         run:run || {kills:0,perfect:0,partial:true}});
       gs.ui.veteran=!!run?.veteran;
       Game.ready();
