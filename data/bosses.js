@@ -5,7 +5,7 @@ const BOSSES_DATA=[
      {name:'Stomp',    prob:0.3, dmgMult:1.2, ignoreArmor:true,  hits:1,   effect:null},
      {name:'Bone Volley',prob:0.3,dmgMult:0.4,ignoreArmor:false, hits:3,   effect:null}
    ]},
-  {id:'karath',name:'Karath the Undying',floor:10,hp:480,atk:30,def:14,xp:500,sprite:'karath',
+  {id:'karath',name:'Karath the Undying',floor:10,hp:560,atk:30,def:14,xp:500,sprite:'karath',
    phase2Threshold:0.5,
    skills:[
      {name:'Strike',   prob:0.4, dmgMult:1.3, ignoreArmor:false, hits:1,   effect:null,    phase2:false},

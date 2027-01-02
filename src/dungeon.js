@@ -8,6 +8,13 @@ const Dungeon = {
   MAP_W: 50, MAP_H: 50,
   VISION: 6,
 
+  theme(floor) {
+    if(floor===10) return {name:'The Undying Throne',stone:'#4e2c53',trim:'#ca8dbd',fire:'#ed54ff',halo:'#df61ff'};
+    if(floor>=6) return {name:'The Cinder Vaults',stone:'#523d3c',trim:'#c49073',fire:'#ff6723',halo:'#ff7d33'};
+    if(floor>=3) return {name:'The Bone Halls',stone:'#2f4850',trim:'#80adb0',fire:'#41f1e9',halo:'#4de1ff'};
+    return {name:'The Hollow Keep',stone:'#424054',trim:'#938498',fire:'#ff8437',halo:'#ffbc60'};
+  },
+
   generate(floorNum) {
     const map     = Array.from({length:50}, () => new Uint8Array(50).fill(T.WALL));
     const revealed= Array.from({length:50}, () => new Uint8Array(50).fill(0));
@@ -37,19 +44,23 @@ const Dungeon = {
 
     /* ── Place rooms randomly, no overlap ────────────────── */
     const roomCount = 8 + Math.min(floorNum, 6);
+    const bossFloor = BOSSES_DATA.some(b=>b.floor===floorNum);
     let attempts = 0;
     while(rooms.length < roomCount && attempts < 600) {
       attempts++;
-      const rw = 4 + Math.floor(Math.random() * 5);
-      const rh = 4 + Math.floor(Math.random() * 5);
+      // Reserve a full arena before random rooms crowd the map.
+      const arena=bossFloor && rooms.length===1;
+      const rw = arena ? 9 : 4 + Math.floor(Math.random() * 5);
+      const rh = arena ? 9 : 4 + Math.floor(Math.random() * 5);
       const rx = 2 + Math.floor(Math.random() * (48 - rw - 2));
       const ry = 2 + Math.floor(Math.random() * (48 - rh - 2));
+      if(arena && Math.hypot(rx+4-rooms[0].cx,ry+4-rooms[0].cy)<21) continue;
       const candidate = { x: rx, y: ry, w: rw, h: rh };
       if(rooms.some(r => roomsOverlap(r, candidate))) continue;
       // Assign room type
       let type = ROOM_TYPE.NORMAL;
       if(rooms.length === 0) type = ROOM_TYPE.START;
-      else if(rooms.length === roomCount - 1) type = ROOM_TYPE.BOSS;
+      else if(arena) type = ROOM_TYPE.BOSS;
       else if(Math.random() < 0.15) type = ROOM_TYPE.TREASURE;
       else if(Math.random() < 0.20) type = ROOM_TYPE.DEN;
       carveRoom(rx, ry, rw, rh, type);
@@ -81,8 +92,13 @@ const Dungeon = {
     }
 
     /* ── Place stairs in boss/last room ─────────────────── */
-    const bossRoom  = rooms.find(r => r.type === ROOM_TYPE.BOSS) || rooms[rooms.length-1];
-    const startRoom = rooms.find(r => r.type === ROOM_TYPE.START) || rooms[0];
+    const startRoom = rooms[0];
+    // Prefer an exit beyond the opening rooms without forcing a full clear.
+    const distance=r=>Math.hypot(r.cx-startRoom.cx,r.cy-startRoom.cy);
+    const byDistance=rooms.slice(1).sort((a,b)=>distance(b)-distance(a));
+    const exits=byDistance.filter(r=>distance(r)>=20);
+    const bossRoom=rooms.find(r=>r.type===ROOM_TYPE.BOSS) ||
+      exits[Math.floor(Math.random()*exits.length)] || byDistance[0];
     map[bossRoom.cy][bossRoom.cx] = T.STAIRS;
 
     /* ── Spawn enemies ───────────────────────────────────── */

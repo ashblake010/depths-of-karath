@@ -18,7 +18,20 @@ Keep moving while you attack. Hold **Attack** to aim at the nearest foe in reach
 | Spend level points | Upgrade | L |
 | View explored floor | Tap the minimap | M |
 
+On a phone, keep holding Attack and slide the same thumb onto Dash or Skill to trigger it. Keep steering with your other thumb. Slide back onto Attack to repeat the gesture.
+
 Tap or click to select menu options. In the bag, select an item to see its stats, then equip, use or drop it. Walk back over dropped items to pick them up. In the map, cyan marks your position, orange marks enemies and gold marks the exit.
+
+## Finishers and dodges
+
+Land three attacks with less than 1.4 seconds between hits. The two gold marks under your portrait track the chain. When Attack turns gold, the next hit triggers your finisher. The Warrior sweeps all around, the Rogue deals bonus damage through armor, and the Mage chains lightning to up to two more enemies.
+
+Dash in the last 0.21 seconds before an imminent hit to ready a finisher for two seconds. Watch for **PERFECT**.
+
+- Sidestep the solid red lanes when orcs or vampires charge.
+- Dashed lines show where shots will travel. Dodge across them or use walls as cover.
+- On floor 5, move out of the Colossus's Stomp circle and between the three shots of Bone Volley.
+- On floor 10, move into the turquoise center of Dark Nova or escape its outer edge. Then leave each pink curse mark before its ring closes.
 
 ## Classes
 
@@ -38,4 +51,11 @@ Run the simulation tests with Node.js 18 or later.
 
 ```sh
 node --test tests/realtime.test.cjs
+```
+
+For a longer playtest, run the controller with ten seeded starts per class. It knows the floor layout, spends upgrade points, uses skills and picks equipment automatically. The second command uses the same starting seeds with dashing disabled. Each run reports the seed, class, outcome, floor, level, HP, kills, dashes and simulated seconds.
+
+```sh
+node tests/run-simulation.cjs 10
+node tests/run-simulation.cjs 10 no-dash
 ```

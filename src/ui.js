@@ -1,5 +1,5 @@
 const UI = {
-  keys:new Set(), stick:null, attackPointer:null, attackTap:false,
+  keys:new Set(), stick:null, attackPointer:null, attackBuffer:0,
 
   init() {
     const overlay=document.getElementById('overlay');
@@ -43,13 +43,26 @@ const UI = {
       btn.onpointerdown=e=>{
         e.preventDefault();
         btn.setPointerCapture(e.pointerId);
-        if(action==='attack') UI.attackPointer=e.pointerId;
+        if(action==='attack') {
+          UI.attackPointer=e.pointerId;
+          UI.slideTarget=null;
+        }
         Game.handleInput(action);
+      };
+      // Capture keeps the original attack held while the thumb visits a
+      // secondary action. Trigger once per entry, never repeatedly on hover.
+      if(action==='attack') btn.onpointermove=e=>{
+        if(UI.attackPointer!==e.pointerId) return;
+        const over=document.elementFromPoint(e.clientX,e.clientY)?.closest('button')?.id;
+        const action=over==='btn-dash' ? 'dash' : over==='btn-skill' ? 'skill' : null;
+        if(action && action!==UI.slideTarget) Game.handleInput(action);
+        UI.slideTarget=action;
       };
       btn.onpointerup=btn.onpointercancel=btn.onlostpointercapture=e=>{
         if(UI.attackPointer===e.pointerId) UI.attackPointer=null;
       };
     }
+    UI.attack=document.getElementById('btn-attack');
     UI.upgrade=document.getElementById('btn-level');
     UI.cooldowns=['skill','dash'].map(id=>document.getElementById('btn-'+id));
     const bindings={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',
@@ -91,13 +104,22 @@ const UI = {
   reset() {
     UI.keys.clear();
     UI.releaseStick();
-    UI.attackTap=false;
+    UI.attackBuffer=0;
     UI.attackPointer=null;
   },
 
   sync(p) {
+    const ready=p.chain===2;
+    if(ready!==UI.finisher) {
+      UI.finisher=ready;
+      UI.attack.classList.toggle('charged',ready);
+      UI.attack.lastChild.textContent=ready?'Finish':'Attack';
+    }
     UI.upgrade.hidden=!p.pendingPoints;
-    if(p.pendingPoints) UI.upgrade.textContent='Upgrade +'+p.pendingPoints;
+    if(p.pendingPoints && UI.points!==p.pendingPoints) {
+      UI.points=p.pendingPoints;
+      UI.upgrade.textContent='Upgrade +'+p.pendingPoints;
+    }
     UI.cooldowns.forEach((btn,i)=>{
       const left=i?p.dashCd:p.skillCd;
       const text=left>0 ? (Math.ceil(left*10)/10).toFixed(1)+'s' : i?'Dash':'Skill';
