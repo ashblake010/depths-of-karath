@@ -25,6 +25,7 @@ const Game = {
   },
 
   resize() {
+    Game.redraw=true;
     const canvas=Game.canvas;
     const playing=Game.gs.scene==='dungeon';
     const w=Math.min(innerWidth,playing ? 960 : 520);
@@ -41,6 +42,7 @@ const Game = {
   setState(scene) {
     UI.reset();
     Game.gs.scene=scene;
+    if(scene==='map') Game.gs.ui.mapHint=null;
     Game.accumulator=0;
     Game.lastTime=null;
     UI.overlay.hidden=scene!=='dungeon';
@@ -52,6 +54,8 @@ const Game = {
     requestAnimationFrame(Game.loop);
     const gs=Game.gs;
     if(Renderer.loaded<Renderer.total) { Renderer.drawLoading(); return; }
+    // Static menus only need repainting after input or a viewport change.
+    if(!Game.redraw && gs.scene!=='dungeon' && gs.scene!=='title') return;
     const elapsed=Game.lastTime===null ? 0 : Math.min(0.1,(now-Game.lastTime)/1000);
     Game.lastTime=now;
     if(gs.scene==='dungeon' && !document.hidden) {
@@ -65,10 +69,11 @@ const Game = {
     }
     const draw={
       title:Renderer.drawTitle, classSelect:Renderer.drawClassSelect, dungeon:Renderer.drawDungeon,
-      map:Renderer.drawMap, inventory:Renderer.drawInventory, levelUp:Renderer.drawLevelUp,
-      gameOver:Renderer.drawGameOver, victory:Renderer.drawVictory,
+      map:Atlas.draw, inventory:Renderer.drawInventory, levelUp:Renderer.drawLevelUp,
+      gameOver:Renderer.drawResult, victory:Renderer.drawResult,
     };
     draw[gs.scene](gs);
+    Game.redraw=false;
   },
 
   step(gs,dt) {
@@ -77,7 +82,7 @@ const Game = {
     gs.fade=Math.max(0,gs.fade-dt);
     if(gs.notification) gs.notification.time-=dt;
     gs.effects=gs.effects.filter(f=>(f.time-=dt)>0);
-    for(const key of ['skillCd','attackCd','dashCd','invulnerable','guard','flash','swing','chainTime'])
+    for(const key of ['skillCd','attackCd','dashCd','invulnerable','guard','flash','swing','chainTime','wispCd'])
       p[key]=Math.max(0,p[key]-dt);
     if(!p.chainTime) p.chain=0;
     for(const stat of ['atk','def']) {
@@ -141,6 +146,20 @@ const Game = {
     UI.notify(gs,'Found '+item.name);
   },
 
+  quickHeal() {
+    const gs=Game.gs, p=gs.player;
+    const missing=p.maxHp-p.hp;
+    if(missing<=0) { UI.notify(gs,'Already at full health',1); return; }
+    const potions=Player.potions(p);
+    const item=potions.find(it=>Player.healing(it)>=missing) || potions.at(-1);
+    if(!item) { UI.notify(gs,'No healing potions',1); return; }
+    const before=p.hp;
+    Player.useConsumable(p,item);
+    Combat.label(gs,p,'+'+(p.hp-before),'#80ffae');
+    Combat.fx(gs,p,'ring','#85fdb5',1.2);
+    Sound.play('pickup');
+  },
+
   handleInput(action) {
     Sound.resume();
     const gs=Game.gs, p=gs.player;
@@ -156,6 +175,7 @@ const Game = {
     if(action==='inv' || action==='back') Game.pause();
     if(action==='map') Game.setState('map');
     if(action==='level' && p.pendingPoints) Game.setState('levelUp');
+    if(action==='heal') Game.quickHeal();
     if(action==='attack') UI.attackBuffer=0.16;
     if(action==='skill') Combat.skill(gs);
     if(action==='dash' && !p.dashCd) {
@@ -170,6 +190,7 @@ const Game = {
   },
 
   handleTap(x,y) {
+    Game.redraw=true;
     if(Renderer.loaded<Renderer.total) return;
     Sound.resume();
     const gs=Game.gs, W=Game.canvas.width, H=Game.canvas.height;
@@ -180,19 +201,47 @@ const Game = {
         else if(gs.hasSave && hit(W/2,H*0.69+58,208,44)) Game.loadGame();
         break;
       case 'classSelect':
+        if(y>=H-53) {
+          if(x<W/3) Game.setState('title');
+          else gs.ui.veteran=x>=2*W/3;
+          break;
+        }
         Renderer.classRects().forEach(({key,top,height})=>{
           if(hit(W/2,top,W-32,height)) Game.selectClass(key);
         });
-        if(y>H-54) Game.setState('title');
         break;
       case 'dungeon':
-        if(hit(W-41,81,62,62) && (W>=396 || !gs.enemies.some(e=>e.isBoss && e.spotted && e.alive))) Game.setState('map');
+        if((hit(W-41,81,62,62) && (W>=396 || !gs.enemies.some(e=>e.isBoss && e.spotted && e.alive))) ||
+           (gs.shrine && !gs.shrine.cleared && !gs.player.pendingPoints && H>520 && hit(65,78,116,40))) {
+          Game.setState('map');
+        }
         break;
-      case 'map':
+      case 'map': {
+        const {left,top,size}=Atlas.box();
+        if(x>=left && x<left+size && y>=top && y<top+size) {
+          const dx=(x-left)*Dungeon.MAP_W/size;
+          const dy=(y-top)*Dungeon.MAP_H/size;
+          const shrine=gs.shrine;
+          const tracking=shrine && !shrine.cleared &&
+            Math.hypot(dx-shrine.x-0.5,dy-shrine.y-0.5)*size/Dungeon.MAP_W<=13;
+          const placed=tracking?Dungeon.trackHunt(gs):Dungeon.pinAt(gs,Math.floor(dx),Math.floor(dy));
+          if(!placed) { gs.ui.mapHint='Choose a connected, explored path'; break; }
+        } else if(gs.pin && hit(W/2-71,H-55,130,44)) {
+          gs.pin=null;
+          Dungeon.route(gs);
+        }
         Game.resume();
         break;
+      }
       case 'inventory': {
-        if(y<50) { Game.resume(); break; }
+        if(y<48) {
+          if(x<W*0.27) Sound.toggle();
+          else if(x>W*0.73) {
+            if(Game.saveGame()) Game.setState('title');
+            else gs.ui.saveFailed=true;
+          } else Game.resume();
+          break;
+        }
         const sel=gs.ui.inventorySelect;
         if(sel>=0 && hit(W/2+69,H-48,124,40)) {
           // Leave dropped gear on the ground so it can be retrieved later.
@@ -229,7 +278,7 @@ const Game = {
         break;
       case 'gameOver':
       case 'victory':
-        if(hit(W/2,H*(gs.scene==='victory'?0.56:0.79),160,42)) Game.setState('classSelect');
+        if(hit(W/2,H*0.83,202,46)) Game.setState('classSelect');
         break;
     }
   },
@@ -237,6 +286,7 @@ const Game = {
   pause() {
     if(Game.gs?.scene!=='dungeon') return;
     Game.gs.ui.inventorySelect=-1;
+    Game.gs.ui.saveFailed=false;
     Game.setState('inventory');
     Game.saveGame();
   },
@@ -250,16 +300,28 @@ const Game = {
     const gs=Game.gs;
     gs.player=Player.create(classId);
     gs.meta.runsPlayed++;
+    gs.run={kills:0,perfect:0,veteran:!!gs.ui.veteran};
+    gs.player.inventory.push({...ITEMS_DATA.find(i=>i.id==='c01')});
     gs.time=0;
     Game.enterFloor(1);
   },
 
   enterFloor(floor) {
     const gs=Game.gs;
-    const {map,revealed,rooms,enemies,items,startX,startY}=Dungeon.generate(floor);
+    const dungeon=Dungeon.generate(floor);
+    const {map,revealed,rooms,enemies,items,startX,startY}=dungeon;
+    gs.shrine=Hunts.place(dungeon,floor);
+    if(gs.run.veteran) {
+      for(const e of enemies) {
+        e.haste=1.2;
+        e.atk=Math.ceil(e.atk*1.25);
+      }
+    }
+    gs.pin=null;
     Object.assign(gs,{floor,map,revealed,rooms,enemies,items,shots:[]});
     Object.assign(gs.player,{x:startX,y:startY,dash:0,invulnerable:0.6,chain:0,chainTime:0,swing:0});
     Game.ready();
+    Game.pickup(gs);
     UI.notify(gs,floor===1?'Hold Attack  ·  Dash out of red circles':
       'Floor '+floor+'  ·  '+Dungeon.theme(floor).name,3);
     Game.saveGame();
@@ -271,20 +333,24 @@ const Game = {
     gs.tileX=gs.tileY=null;
     gs.effects=[];
     gs.shots??=[];
+    gs.run??={kills:0,perfect:0};
     gs.fade=0.25;
     gs.notification=null;
     Object.assign(p,{flash:0,stride:0,walking:false});
-    for(const key of ['facing','dash','dashCd','attackCd','guard','invulnerable','chain','chainTime','swing']) p[key]??=0;
+    for(const key of ['facing','dash','dashCd','attackCd','guard','invulnerable','chain','chainTime','swing','wispRank','wispCd']) p[key]??=0;
     p.regenTime??=1;
     p.bonusHp??=0;
     Dungeon.explore(gs);
-    Game.pickup(gs);
     Game.setState('dungeon');
   },
 
   finish(scene) {
     const gs=Game.gs;
     gs.meta.bestFloor=Math.max(gs.meta.bestFloor,gs.floor);
+    if(scene==='victory' && !gs.run.partial) {
+      const key=gs.run.veteran?'veteranTime':'classicTime';
+      gs.meta[key]=Math.min(gs.meta[key] || Infinity,gs.time);
+    }
     gs.hasSave=false;
     Game.setState(scene);
     if(scene==='gameOver') Sound.play('game_over');
@@ -300,20 +366,25 @@ const Game = {
     gs.autosave=0;
     const {player,floor,map,revealed,rooms,enemies,items}=gs;
     try {
-      localStorage.setItem('dok_save',JSON.stringify({version:4,player,floor,rooms,enemies,items,shots:gs.shots,
+      localStorage.setItem('dok_save',JSON.stringify({version:5,player,floor,rooms,enemies,items,shots:gs.shots,
+        shrine:gs.shrine,pin:gs.pin,run:gs.run,time:gs.time,
         map:map.map(r=>Array.from(r)),revealed:revealed.map(r=>Array.from(r))}));
       localStorage.setItem('dok_meta',JSON.stringify(gs.meta));
       gs.hasSave=true;
+      gs.storageWarning=false;
+      return true;
     } catch {
       if(!gs.storageWarning) UI.notify(gs,'Storage unavailable  ·  Run unsaved');
       gs.storageWarning=true;
+      return false;
     }
   },
 
   loadGame() {
     const gs=Game.gs;
     try {
-      const {version,player,floor,map,revealed,rooms,enemies,items,shots=[]}=JSON.parse(localStorage.getItem('dok_save'));
+      const {version,player,floor,map,revealed,rooms,enemies,items,shots=[],
+        shrine=null,pin=null,run=null,time=0}=JSON.parse(localStorage.getItem('dok_save'));
       if(!version) {
         // Translate old action counts into seconds on the first resume.
         for(const status of Object.values(player.statusEffects)) {
@@ -328,7 +399,9 @@ const Game = {
           if(data) it.desc=data.desc;
         }
       }
-      Object.assign(gs,{player,floor,map,revealed,rooms,enemies,items,shots});
+      Object.assign(gs,{player,floor,map,revealed,rooms,enemies,items,shots,shrine,pin,time,
+        run:run || {kills:0,perfect:0,partial:true}});
+      gs.ui.veteran=!!run?.veteran;
       Game.ready();
     } catch {
       gs.hasSave=false;

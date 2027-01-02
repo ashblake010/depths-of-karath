@@ -81,9 +81,19 @@ const Player={
     return `Equipped ${item.name}`;
   },
 
+  healing(item) {
+    return {heal_20:20,heal_40:40,heal_full:Infinity}[item.effect] || 0;
+  },
+
+  potions(p) {
+    return p.inventory.filter(i=>Player.healing(i)>0)
+      .sort((a,b)=>Player.healing(a)-Player.healing(b));
+  },
+
   useConsumable(p,item){
     const e=item.effect;
     let msg='';
+    if(Player.healing(item) && p.hp===p.maxHp) return {msg:'Full health  ·  Potion kept'};
     if(e==='heal_20'){  const h=Math.min(20,p.maxHp-p.hp); p.hp+=h; msg=`Healed ${h} HP.`; }
     else if(e==='heal_40'){ const h=Math.min(40,p.maxHp-p.hp); p.hp+=h; msg=`Healed ${h} HP.`; }
     else if(e==='heal_full'){ const h=p.maxHp-p.hp; p.hp=p.maxHp; msg=`Healed ${h} HP.`; }

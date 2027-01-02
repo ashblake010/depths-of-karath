@@ -15,11 +15,11 @@ function arena(classId='warrior') {
     },
   });
   const scripts=['data/classes','data/items','data/enemies','data/bosses',
-    'src/sound','src/player','src/dungeon','src/combat','src/ui','src/game'];
+    'src/sound','src/player','src/dungeon','src/hunts','src/combat','src/ui','src/game'];
   for(const file of scripts) {
     vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file+'.js'),'utf8'),context);
   }
-  const api=vm.runInContext('({Game,UI,Combat,Dungeon,Player,ENEMIES_DATA,BOSSES_DATA,ITEMS_DATA})',context);
+  const api=vm.runInContext('({Game,UI,Combat,Dungeon,Hunts,Player,ENEMIES_DATA,BOSSES_DATA,ITEMS_DATA})',context);
   const {Game,UI,Player}=api;
   UI.sync=()=>{};
   UI.knob={style:{}};
@@ -385,4 +385,220 @@ test('seeded controller can take each class from spawn through both bosses to vi
     assert.equal(result.scene,'victory',key);
     assert.ok(result.kills>=2 && result.dodges>0);
   }
+});
+
+test('quick heal takes the smallest sufficient potion and keeps all items at full HP',()=>{
+  const {Game,ITEMS_DATA,UI,p,gs}=arena();
+  const potion=id=>({...ITEMS_DATA.find(i=>i.id===id)});
+  p.inventory=[potion('c03'),potion('c01'),potion('c02')];
+  Game.handleInput('heal');
+  assert.equal(p.inventory.length,3);
+  UI.keys.add('right');
+  UI.keys.add('attack');
+  p.hp-=30;
+  Game.handleInput('heal');
+  assert.equal(p.hp,p.maxHp);
+  assert.deepEqual(p.inventory.map(it=>it.id),['c03','c01']);
+  assert.equal(gs.scene,'dungeon');
+  assert.ok(UI.keys.has('right') && UI.keys.has('attack'));
+  p.hp-=10;
+  Game.handleInput('heal');
+  assert.equal(p.inventory[0].id,'c03');
+  p.hp=1;
+  Game.handleInput('heal');
+  assert.equal(p.hp,p.maxHp);
+  assert.equal(p.inventory.length,0);
+});
+
+test('a dropped item stays on the ground over save and exit',()=>{
+  const {Game,ITEMS_DATA,p,gs}=arena();
+  p.inventory.push({...ITEMS_DATA[0]});
+  Game.pause();
+  Game.handleTap(30,166);
+  Game.handleTap(264,816);
+  Game.handleTap(342,20);
+  assert.equal(gs.scene,'title');
+  Game.loadGame();
+  assert.equal(gs.player.inventory.length,0);
+  assert.equal(gs.items[0].picked,false);
+});
+
+test('visibility stops at the first wall and remembers earlier passages',()=>{
+  const {Dungeon,gs,p}=arena();
+  gs.revealed.forEach(row=>row.fill(0));
+  gs.map[10][11]=2;
+  gs.map[11][10]=2;
+  gs.tileX=null;
+  Dungeon.explore(gs);
+  assert.equal(gs.revealed[10][11],1);
+  assert.equal(gs.revealed[10][12],0);
+  assert.equal(gs.revealed[11][11],0);
+  p.x=15;
+  Dungeon.explore(gs);
+  assert.equal(gs.revealed[10][9],1);
+  assert.equal(gs.visible[509],0);
+});
+
+test('pins follow known tiles, bypass stairs, and clear on arrival',()=>{
+  const {Dungeon,gs,p}=arena();
+  gs.map[10][11]=3;
+  assert.equal(Dungeon.pinAt(gs,13,10),true);
+  assert.equal(gs.route.length,5);
+  assert.ok(gs.route.every(a=>gs.map[a.y][a.x]===1 && gs.revealed[a.y][a.x]));
+  assert.equal(Dungeon.pinAt(gs,35,35),false);
+  assert.equal(gs.pin.x,13);
+  p.x=13;
+  Dungeon.explore(gs);
+  assert.equal(gs.pin,null);
+  assert.equal(gs.route.length,0);
+  assert.ok(Dungeon.pinAt(gs,11,10));
+  assert.equal(gs.route.at(-1).x,11);
+});
+
+test('guards patrol outside sight and abandon the route on pursuit',()=>{
+  const {enemy,p,frames}=arena();
+  const e=enemy(8,0);
+  e.patrol={x:17,y:9,w:2,h:2,corner:0,rest:0};
+  frames(45);
+  assert.ok(e.x<18 && e.y<10);
+  assert.equal(e.spotted,undefined);
+  p.x=14;
+  frames(2);
+  assert.equal(e.spotted,true);
+  assert.equal(e.patrol,null);
+});
+
+test('a Warden grants one rank per shrine, even when the kill gives a level',()=>{
+  const {gs,p,Game,Combat,Hunts}=arena();
+  p.xp=29;
+  for(const [i,floor] of [1,4,7].entries()) {
+    Game.enterFloor(floor);
+    const guard=gs.enemies.find(e=>e.isWarden);
+    assert.ok(guard);
+    Combat.damageEnemy(gs,guard,guard.hp);
+    Hunts.reward(gs);
+    assert.equal(p.wispRank,i+1);
+    assert.equal(gs.shrine.cleared,true);
+  }
+  Game.enterFloor(10);
+  assert.equal(gs.shrine,null);
+  assert.equal(p.wispRank,3);
+  assert.ok(p.pendingPoints);
+});
+
+test('a hunt never locks the exit and skipping one still permits a later rescue',()=>{
+  const {Game,gs,p,frames,Combat}=arena();
+  Game.enterFloor(1);
+  assert.ok(gs.shrine);
+  gs.map[p.y][p.x]=3;
+  frames(1);
+  assert.equal(gs.floor,2);
+  assert.equal(p.wispRank,0);
+  Game.enterFloor(4);
+  const e=gs.enemies.find(e=>e.isWarden);
+  Combat.damageEnemy(gs,e,e.hp);
+  assert.equal(p.wispRank,1);
+});
+
+test('Wisp waits for player strikes, respects walls, and splits at rank three',()=>{
+  const {gs,p,enemy,frames,Combat}=arena('mage');
+  p.wispRank=3;
+  const a=enemy(2,0,'golem'),b=enemy(3,0,'golem'),c=enemy(4,0,'golem'),d=enemy(-2,0,'golem');
+  gs.map[10][9]=2;
+  for(const e of gs.enemies) { e.spotted=true; e.stun=4; }
+  frames(25);
+  assert.ok(gs.enemies.every(e=>e.hp===e.maxHp));
+  Combat.attack(gs);
+  assert.ok(a.hp<b.hp && b.hp===c.hp && b.hp<b.maxHp);
+  assert.equal(d.hp,d.maxHp);
+  const hp=b.hp;
+  frames(35);
+  Combat.attack(gs);
+  assert.equal(b.hp,hp);
+});
+
+test('Wisp rank two heals a perfect dodge, once and only up to max HP',()=>{
+  const {p,enemy,frames,Game,gs}=arena();
+  p.wispRank=2;
+  p.hp-=3;
+  enemy(-1,0);
+  frames(19);
+  Game.handleInput('dash');
+  Game.handleInput('dash');
+  assert.equal(p.hp,p.maxHp);
+  assert.equal(gs.run.perfect,1);
+});
+
+test('Veteran state, Warden windup, elapsed time and pin survive save and exit',()=>{
+  const {gs,Game,Dungeon,Hunts,frames}=arena();
+  gs.ui.veteran=true;
+  Game.selectClass('rogue');
+  const w=gs.enemies.find(e=>e.isWarden);
+  assert.ok(w.atk>Hunts.wardens[1].atk && w.haste>1);
+  const p=gs.player;
+  p.wispRank=1;
+  p.x=w.x-1; p.y=w.y;
+  frames(5);
+  assert.ok(w.windup);
+  assert.equal(Dungeon.pinAt(gs,w.x,w.y),true);
+  const time=gs.time, windup=w.windup.time;
+  Game.pause();
+  Game.handleTap(340,23);
+  assert.equal(gs.scene,'title');
+  Game.loadGame();
+  assert.equal(gs.run.veteran,true);
+  assert.equal(gs.time,time);
+  assert.equal(gs.player.wispRank,1);
+  assert.equal(gs.pin.x,w.x);
+  assert.equal(gs.route.length,1);
+  assert.equal(gs.enemies.find(e=>e.isWarden).windup.time,windup);
+});
+
+test('failed save leaves the run paused and recoverable',()=>{
+  const {Game,gs,storage}=arena();
+  Game.pause();
+  storage.set=()=>{throw Error('Quota');};
+  Game.handleTap(340,24);
+  assert.equal(gs.scene,'inventory');
+  assert.ok(gs.ui.saveFailed);
+  Game.resume();
+  assert.equal(gs.scene,'dungeon');
+});
+
+test('each class can finish all three hunts in Veteran mode',()=>{
+  const {simulate}=require('./run-simulation.cjs');
+  for(const key of ['warrior','rogue','mage']) {
+    const result=simulate(key,1,true,true,true);
+    assert.equal(result.scene,'victory',key);
+    assert.equal(result.wisp,3);
+  }
+});
+
+test('tracking a distant Warden shows only known steps and leaves fog intact',()=>{
+  const {gs,Dungeon,Hunts}=arena();
+  gs.shrine={x:33,y:10,cleared:false};
+  const before=JSON.stringify(gs.revealed);
+  assert.ok(Dungeon.trackHunt(gs));
+  assert.equal(gs.route.length,Dungeon.VISION);
+  assert.ok(gs.route.every(point=>gs.revealed[point.y][point.x]));
+  assert.equal(JSON.stringify(gs.revealed),before);
+  Hunts.reward(gs);
+  assert.equal(gs.pin,null);
+  assert.equal(gs.route.length,0);
+});
+
+test('loading an older run does not record a partial time as a new best',()=>{
+  const {gs,Game,storage}=arena();
+  Game.saveGame();
+  const save=JSON.parse(storage.get('dok_save'));
+  save.version=4;
+  delete save.run;
+  delete save.time;
+  delete save.player.wispRank;
+  storage.set('dok_save',JSON.stringify(save));
+  Game.loadGame();
+  assert.equal(gs.player.wispRank,0);
+  gs.meta.classicTime=177;
+  Game.finish('victory');
+  assert.equal(gs.meta.classicTime,177);
 });

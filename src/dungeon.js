@@ -131,8 +131,10 @@ const Dungeon = {
         const ex = room.cx + (i === 0 ? 0 : Math.floor(Math.random()*3)-1);
         const ey = room.cy + (i === 0 ? 0 : Math.floor(Math.random()*3)-1);
         if(map[ey]?.[ex] !== T.FLOOR || enemies.some(e => e.x === ex && e.y === ey)) continue;
+        const patrol=i===0 && room!==bossRoom && !['zombie','golem'].includes(data.sprite)
+          ? {x:room.x+1,y:room.y+1,w:room.w-3,h:room.h-3,corner:room.cx%4,rest:0.5} : null;
         enemies.push({
-          ...data,
+          ...data,patrol,
           hp: Math.floor(data.hp * scale), maxHp: Math.floor(data.hp * scale),
           atk: Math.floor(data.atk * scale), def: data.def,
           x: ex, y: ey,
@@ -191,14 +193,92 @@ const Dungeon = {
     return items;
   },
 
-  updateVision(map, revealed, px, py) {
-    const r = Dungeon.VISION;
-    for(let dy = -r; dy <= r; dy++) {
-      for(let dx = -r; dx <= r; dx++) {
-        const nx = px + dx, ny = py + dy;
-        if(nx < 0 || ny < 0 || nx >= 50 || ny >= 50) continue;
-        if(Math.sqrt(dx*dx + dy*dy) <= r) revealed[ny][nx] = 1;
+  // Trace from tile center to tile center. See the face of the first
+  // blocking wall, but never reveal a room on its far side.
+  canSee(map,x,y,tx,ty) {
+    const dx=Math.abs(tx-x), dy=Math.abs(ty-y);
+    const sx=Math.sign(tx-x), sy=Math.sign(ty-y);
+    let ix=0, iy=0;
+    while(ix<dx || iy<dy) {
+      const decision=(1+2*ix)*dy-(1+2*iy)*dx;
+      if(decision===0 && !Dungeon.walkable(map,x+sx,y) && !Dungeon.walkable(map,x,y+sy))
+        return false;
+      if(decision<=0) { x+=sx; ix++; }
+      if(decision>=0) { y+=sy; iy++; }
+      if(x===tx && y===ty) return true;
+      if(!Dungeon.walkable(map,x,y)) return false;
+    }
+    return true;
+  },
+
+  updateVision(map,revealed,px,py) {
+    const r=Dungeon.VISION;
+    const visible=new Uint8Array(Dungeon.MAP_W*Dungeon.MAP_H);
+    for(let y=py-r;y<=py+r;y++) {
+      for(let x=px-r;x<=px+r;x++) {
+        if(!map[y]?.[x] || (x-px)**2+(y-py)**2>r*r) continue;
+        if(!Dungeon.canSee(map,px,py,x,y)) continue;
+        revealed[y][x]=1;
+        visible[y*Dungeon.MAP_W+x]=1;
       }
+    }
+    return visible;
+  },
+
+  // Snap finger-sized taps to known passages. A pin never reveals a hidden
+  // route or sends the player through the stairs on the way to a side room.
+  pinAt(gs,x,y) {
+    let best=null, shortest=2.4;
+    for(let ny=y-2;ny<=y+2;ny++) {
+      for(let nx=x-2;nx<=x+2;nx++) {
+        if(!gs.revealed[ny]?.[nx] || !Dungeon.walkable(gs.map,nx,ny)) continue;
+        const d=Math.hypot(nx-x,ny-y);
+        if(d<shortest) { best={x:nx,y:ny}; shortest=d; }
+      }
+    }
+    if(!best) return false;
+    const previous=gs.pin;
+    gs.pin=best;
+    Dungeon.route(gs);
+    if(gs.pin && !gs.route.length) {
+      gs.pin=previous;
+      Dungeon.route(gs);
+      return false;
+    }
+    return true;
+  },
+
+  trackHunt(gs) {
+    if(!gs.shrine || gs.shrine.cleared) return false;
+    gs.pin={x:gs.shrine.x,y:gs.shrine.y,hunt:true};
+    Dungeon.route(gs);
+    return true;
+  },
+
+  route(gs) {
+    gs.route=[];
+    if(!gs.pin) return;
+    const hunt=gs.pin.hunt && gs.shrine && !gs.shrine.cleared;
+    if(!Number.isInteger(gs.pin.x) || !Number.isInteger(gs.pin.y) ||
+       (!hunt && !gs.revealed[gs.pin.y]?.[gs.pin.x]) || !Dungeon.walkable(gs.map,gs.pin.x,gs.pin.y)) {
+      gs.pin=null;
+      return;
+    }
+    const start=gs.tileY*Dungeon.MAP_W+gs.tileX;
+    const w=Dungeon.MAP_W;
+    const end=gs.pin.y*w+gs.pin.x;
+    if(start===end) { gs.pin=null; return; }
+    // A tracked shrine gives directions to the next unexplored doorway,
+    // without drawing any of the unknown passage on the map.
+    const costs=Dungeon.distances(gs.map,gs.pin.x,gs.pin.y,true,hunt?null:gs.revealed);
+    if(costs[start]<0) return;
+    let cell=start;
+    while(cell!==end) {
+      cell=[cell+1,cell-1,cell+w,cell-w].find(n=>
+        Math.abs(n%w-cell%w)<=1 && costs[n]===costs[cell]-1);
+      const x=cell%w, y=Math.floor(cell/w);
+      if(!gs.revealed[y][x]) break;
+      gs.route.push({x,y});
     }
   },
 
@@ -242,23 +322,49 @@ const Dungeon = {
     const x = Math.round(gs.player.x), y = Math.round(gs.player.y);
     if(gs.tileX === x && gs.tileY === y) return false;
     gs.tileX=x; gs.tileY=y;
-    Dungeon.updateVision(gs.map,gs.revealed,x,y);
+    gs.visible=Dungeon.updateVision(gs.map,gs.revealed,x,y);
+    Dungeon.route(gs);
+    gs.distance=Dungeon.distances(gs.map,x,y,false,null,15,gs.distance);
+    return true;
+  },
+
+  distances(map,x,y,avoidExit=false,known=null,limit=Infinity,reuse=null) {
     const width = Dungeon.MAP_W;
     const start = y*width+x;
     const queue = [start];
-    const distance = gs.distance ??= new Int16Array(width*Dungeon.MAP_H);
+    const distance = reuse || new Int16Array(width*Dungeon.MAP_H);
     distance.fill(-1);
     distance[start]=0;
     for(let i=0;i<queue.length;i++) {
       const cell = queue[i];
-      if(distance[cell]>=15) continue;
+      if(distance[cell]>=limit) continue;
       for(const n of [cell-1,cell+1,cell-width,cell+width]) {
-        if(distance[n] !== -1 || !Dungeon.walkable(gs.map,n%width,Math.floor(n/width))) continue;
+        const nx=n%width, ny=Math.floor(n/width);
+        if(distance[n]!==-1 || Math.abs(nx-cell%width)>1 || !Dungeon.walkable(map,nx,ny)) continue;
+        if((avoidExit && map[ny][nx]===T.STAIRS) || (known && !known[ny][nx])) continue;
         distance[n]=distance[cell]+1;
         queue.push(n);
       }
     }
-    return true;
+    return distance;
+  },
+
+  // Guards walk the inside of their room. A blocked guard changes course
+  // rather than pushing other actors or walking through the room walls.
+  patrol(gs,e,dt) {
+    const path=e.patrol;
+    if(!path) return;
+    if(path.rest>0) { path.rest-=dt; return; }
+    const x=path.x+((path.corner===1 || path.corner===2)?path.w:0);
+    const y=path.y+(path.corner>=2?path.h:0);
+    const d=Math.hypot(x-e.x,y-e.y);
+    const oldX=e.x,oldY=e.y;
+    if(d>0.05) Dungeon.move(gs,e,(x-e.x)*dt*0.92/d,(y-e.y)*dt*0.92/d);
+    e.walking=oldX!==e.x || oldY!==e.y;
+    if(!e.walking) {
+      path.corner=(path.corner+1)%4;
+      path.rest=0.6;
+    }
   },
 
   chase(gs,e,speed) {

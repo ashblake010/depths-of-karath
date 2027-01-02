@@ -21,18 +21,22 @@ const Combat = {
     e.hp=Math.max(0,e.hp-damage);
     e.flash=0.11;
     e.spotted=true;
+    e.patrol=null;
     Combat.label(gs,e,'−'+damage,color);
     if(e.hp===0) {
       e.alive=false;
       gs.meta.totalKills++;
+      if(gs.run) gs.run.kills++;
       Combat.fx(gs,e,'sparks','#ffb25d',0.92);
       Sound.play('enemy_death');
       const levels=Player.gainXP(gs.player,e.xp);
       if(levels.length) {
         Sound.play('level_up');
         UI.notify(gs,'Level '+gs.player.level+'  ·  Upgrade when ready');
-      } else if(e.isBoss) UI.notify(gs,'Boss defeated  ·  Stairs unlocked');
-      else UI.notify(gs,e.name+'  ·  +'+e.xp+' XP',1.1);
+      }
+      if(e.isWarden) Hunts.reward(gs);
+      else if(e.isBoss) UI.notify(gs,'Boss defeated  ·  Stairs unlocked');
+      else if(!levels.length) UI.notify(gs,e.name+'  ·  +'+e.xp+' XP',1.1);
     } else if(e.isBoss && !e.inPhase2 && e.hp<=e.maxHp*0.5) {
       e.inPhase2=true;
       e.phaseOpener=true;
@@ -70,6 +74,7 @@ const Combat = {
     p.chainTime=1.4;
     p.swing=0.14;
     p.swingAngle=angle;
+    const hasWisp=p.wispRank>0;
     if(finisher) Combat.fx(gs,p,'sparks',color,0.86);
 
     for(const e of targets) {
@@ -93,6 +98,7 @@ const Combat = {
         break;
       }
     }
+    if(hasWisp) Hunts.assist(gs,target);
     return true;
   },
 
@@ -209,13 +215,13 @@ const Combat = {
     if(Combat.canRush(e) && Combat.distance(e,p)>1.2) {
       const angle=Math.atan2(p.y-e.y,p.x-e.x);
       const length=Math.min(4,Combat.distance(e,p)+0.65);
-      e.windup={...skill,x:e.x,y:e.y,angle,length,radius:0.6,time:0.57,duration:0.57};
+      e.windup={...skill,x:e.x,y:e.y,angle,length,radius:0.6,time:0.57/(e.haste||1),duration:0.57/(e.haste||1)};
       return;
     }
     const nova=skill.name==='Dark Nova', stomp=skill.name==='Stomp';
     const spread=skill.name==='Bone Volley' ? skill.hits : e.sprite==='dragon' ? 3 :
       e.sprite==='lich' || skill.name==='Soul Drain' ? 1 : 0;
-    const duration=nova ? 1.05 : e.isBoss ? 0.79 : spread ? 0.68 : 0.45;
+    const duration=(nova ? 1.05 : e.isBoss ? 0.79 : spread ? 0.68 : 0.45)/(e.haste||1);
     const origin=stomp || nova ? e : p;
     const radius=nova ? 4.25 : stomp ? 2.65 : e.isBoss ? 1.36 : 0.92;
     const angle=Math.atan2(p.y-e.y,p.x-e.x);
@@ -251,6 +257,12 @@ const Combat = {
         Dungeon.clearPath(gs.map,s,p);
     });
     if(imminent || incoming) {
+      if(gs.run) gs.run.perfect++;
+      if(p.wispRank>=2 && p.hp<p.maxHp) {
+        const gained=Math.min(p.maxHp-p.hp,5);
+        p.hp+=gained;
+        Combat.label(gs,{x:p.x,y:p.y+0.6},'+'+gained,'#75ffe3');
+      }
       p.chain=2;
       p.chainTime=2;
       p.attackCd=0;
@@ -271,6 +283,7 @@ const Combat = {
       if(source?.alive) source.hp=Math.min(source.maxHp,source.hp+drain);
     } else if(hit.effect) Combat.afflict(p,hit.effect);
     p.hp=Math.max(0,p.hp-dmg);
+    if(!p.hp && gs.run) gs.run.cause=source?.name || 'A stray projectile';
     p.invulnerable=0.26;
     p.flash=0.15;
     Combat.label(gs,p,'−'+dmg,'#ff8d87');
@@ -296,7 +309,7 @@ const Combat = {
     }
     if(w.inner) e.novaResolved=true;
     e.windup=null;
-    e.recovery=e.inPhase2 ? 0.58 : e.isBoss ? 1.05 : 0.88;
+    e.recovery=(e.inPhase2 ? 0.58 : e.isBoss ? 1.05 : 0.88)/(e.haste||1);
   },
 
   updateShots(gs,dt) {
@@ -352,11 +365,13 @@ const Combat = {
   },
 
   updateEnemy(gs,e,dt) {
+    e.walking=false;
     Combat.tickEffects(gs,e,dt);
     if(!e.alive) return;
     for(const key of ['flash','stun','resist','recovery']) e[key]=Math.max(0,(e[key]||0)-dt);
     if(e.stun>0) return;
     if(e.novaResolved) Combat.updateCurse(gs,e,dt);
+    if(e.isWarden) { Hunts.updateWarden(gs,e,dt); return; }
     if(e.rush) { Combat.advanceRush(gs,e,dt); return; }
     if(e.windup) {
       e.windup.time-=dt;
@@ -368,7 +383,11 @@ const Combat = {
     if(cost<0 || cost>12) { e.spotted=false; return; }
     const d=Combat.distance(e,p);
     if(!e.spotted) {
-      if(d>Dungeon.VISION || !Dungeon.clearPath(gs.map,e,p)) return;
+      if(d>Dungeon.VISION || !Dungeon.clearPath(gs.map,e,p)) {
+        Dungeon.patrol(gs,e,dt);
+        return;
+      }
+      e.patrol=null;
       e.spotted=true;
       if(e.isBoss) Sound.play('boss_appear');
     }
@@ -378,7 +397,8 @@ const Combat = {
     if(clear && !e.recovery) Combat.prepare(e,p);
     else if(!clear || (d>1.15 && (e.isBoss || Combat.canRush(e)))) {
       const speed={rat:2.65,spider:2.8,zombie:1.5,golem:1.55,vampire:2.9}[e.sprite] || 2.15;
-      Dungeon.chase(gs,e,speed*(e.inPhase2?1.35:1)*dt);
+      e.walking=true;
+      Dungeon.chase(gs,e,speed*(e.haste||1)*(e.inPhase2?1.35:1)*dt);
     }
   },
 };

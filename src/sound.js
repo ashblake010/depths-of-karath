@@ -4,7 +4,14 @@ const Sound = {
   enabled: true,
   masterVol: 0.18,
 
+  toggle() {
+    Sound.enabled=!Sound.enabled;
+    try { localStorage.setItem('dok_muted',Sound.enabled?'0':'1'); } catch {}
+    if(Sound.enabled) Sound.play('pickup');
+  },
+
   init() {
+    try { Sound.enabled=localStorage.getItem('dok_muted')!=='1'; } catch {}
     try {
       Sound.ctx = new (window.AudioContext || window.webkitAudioContext)();
     } catch(e) { Sound.enabled = false; }
