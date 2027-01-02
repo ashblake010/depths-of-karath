@@ -195,11 +195,17 @@ const Renderer = {
     Renderer.bar(60,42,W-136,4,p.xp,p.xpNext,'#70d4d2','#2c3c4a');
     Renderer.text('FLOOR '+gs.floor+'   ATK '+Player.getEffectiveAtk(p)+'   DEF '+Player.getEffectiveDef(p),
       60,62,11,'#c3b9d4');
+    // Two gold marks mean the next connected attack is a finisher.
+    for(let i=0;i<2;i++) {
+      Renderer.rect(18+i*13,60,10,4,p.chain>i?'#ffc85d':'#53445c');
+    }
     const boss=gs.enemies.find(e=>e.isBoss && e.spotted && e.alive);
     if(boss) {
       const y=W<396 && gs.player.pendingPoints?133:92;
       Renderer.rect(W/2-119,y-14,238,30,'#130e19',0.94);
-      Renderer.text(boss.windup?.name || boss.name+(boss.inPhase2?' II':''),W/2,y,12,'#ffcb9a','center');
+      const w=boss.windup;
+      const caption=w?.inner ? 'DARK NOVA  ·  Safe inside' : w?.name || boss.name+(boss.inPhase2?' II':'');
+      Renderer.text(caption,W/2,y,12,'#ffcb9a','center');
       Renderer.bar(W/2-110,y+6,220,5,boss.hp,boss.maxHp,'#f37557','#491b2a');
     }
     const statuses=Object.keys(p.statusEffects);
@@ -224,6 +230,7 @@ const Renderer = {
   drawDungeon(gs) {
     const {canvas,ctx}=Renderer, W=canvas.width,H=canvas.height;
     const {player:p,map,revealed,enemies,items}=gs;
+    const theme=Dungeon.theme(gs.floor);
     const compact=H<=520;
     const panel=compact?0:Math.min(194,Math.max(160,H*0.235));
     const bottom=H-panel, cy=gs.centerY=Math.round((73+bottom)/2);
@@ -245,16 +252,16 @@ const Renderer = {
              !Dungeon.walkable(map,x,y-1) && !Dungeon.walkable(map,x,y+1)) continue;
           ctx.globalAlpha=light;
           ctx.drawImage(Renderer.IMGS.wall,left,top,tile,tile);
-          Renderer.rect(left,top,tile,3,'#938498',light);
+          Renderer.rect(left,top,tile,3,theme.trim,light);
           Renderer.rect(left,top+tile-5,tile,5,'#000',0.5);
           if((x*7+y*11)%8===0 && Dungeon.walkable(map,x,y+1)) {
-            Renderer.glow(left+tile/2,top+tile/2,tile*1.5,'#ff90387a');
+            Renderer.glow(left+tile/2,top+tile/2,tile*1.5,theme.halo+'7a');
             Renderer.rect(left+tile/2-2,top+tile/2,5,10,'#522531');
-            Renderer.rect(left+tile/2-3,top+tile/2-6,7,8,'#ff8437');
-            Renderer.rect(left+tile/2-1,top+tile/2-8+Math.sin(gs.time*11)*2,3,8,'#ffdf89');
+            Renderer.rect(left+tile/2-3,top+tile/2-6,7,8,theme.fire);
+            Renderer.rect(left+tile/2-1,top+tile/2-8+Math.sin(gs.time*11)*2,3,8,'#fff1c8');
           }
         } else {
-          Renderer.rect(left,top,tile,tile,'#424054',light);
+          Renderer.rect(left,top,tile,tile,theme.stone,light);
           ctx.globalAlpha=light*0.34;
           ctx.drawImage(Renderer.IMGS.floor,left,top,tile,tile);
           ctx.globalAlpha=1;
@@ -266,7 +273,7 @@ const Renderer = {
         }
       }
     }
-    Renderer.glow(W/2,cy,tile*4.8,'#ffbc6029');
+    Renderer.glow(W/2,cy,tile*4.8,theme.halo+'29');
     for(const item of items) {
       if(item.picked || !revealed[item.y][item.x] || Combat.distance(item,p)>6) continue;
       const x=sx(item), y=sy(item)+2*Math.sin(gs.time*3);
@@ -274,12 +281,9 @@ const Renderer = {
       Renderer.drawSprite(item.icon,x-tile*0.38,y-tile*0.38,tile*0.76,tile*0.76);
     }
     const visible=enemies.filter(e=>e.alive && Combat.distance(e,p)<=Dungeon.VISION+0.4);
-    for(const {windup:w} of visible) {
-      if(!w) continue;
-      const x=sx(w),y=sy(w);
-      Renderer.circle(x,y,w.radius*tile,'#ff655f',1,1,'#fa31394f');
-      Renderer.circle(x,y,w.radius*tile,'#ffb89f',3,1-w.time/w.duration);
-      Renderer.text('!',x,y-w.radius*tile-4,14,'#ffb498','center');
+    for(const e of visible) {
+      if(e.windup) Renderer.drawWarning(gs,e,e.windup,sx,sy,tile);
+      if(e.mark) Renderer.drawWarning(gs,e,e.mark,sx,sy,tile);
     }
     for(const e of visible) {
       const x=sx(e),y=sy(e),size=tile*(e.isBoss?1.65:1.02);
@@ -288,11 +292,28 @@ const Renderer = {
       Renderer.bar(x-size/2,y-size/2-6,size,4,e.hp,e.maxHp,e.stun?'#9eeaff':'#ff7469','#401421');
       if(e.stun) Renderer.text('STUN',x,y-size/2-10,10,'#acf','center');
     }
+    const lunge=p.swing>0 ? Math.sin(p.swing/0.14*Math.PI)*tile*0.14 : 0;
     const a=sx(p), b=sy(p), bob=p.walking?Math.sin(p.stride*4.83)*2:0;
+    const dx=lunge?Math.cos(p.swingAngle)*lunge:0, dy=lunge?Math.sin(p.swingAngle)*lunge:0;
     Renderer.circle(a,b+tile*0.28,tile*0.34,'#7cd6df',1,1,'#09091b99');
-    Renderer.drawSprite(p.classId,a-tile*0.61,b-tile*0.7+bob,tile*1.22,tile*1.22,
+    Renderer.drawSprite(p.classId,a-tile*0.61+dx,b-tile*0.7+bob+dy,tile*1.22,tile*1.22,
       p.flash?1:0.18,p.flash?'#f43':'#8ccfff');
     if(p.guard) Renderer.circle(a,b,tile*0.71,'#7af6ff',2,1,'#96e5ff22');
+    if(p.chain===2) {
+      Renderer.circle(a,b+tile*0.28,tile*0.42,'#ffc85d',2,Math.min(1,p.chainTime/1.4));
+    }
+    for(const shot of gs.shots) {
+      const x=sx(shot),y=sy(shot);
+      Renderer.glow(x,y,tile*0.57,shot.color);
+      ctx.save();
+      ctx.translate(x,y);
+      ctx.rotate(Math.atan2(shot.vy,shot.vx));
+      Renderer.rect(-tile*0.63,-2,tile*0.65,4,shot.color,0.72);
+      ctx.rotate(Math.PI/4);
+      Renderer.rect(-6,-6,12,12,shot.color);
+      Renderer.rect(-3,-3,6,6,'#fff4d3');
+      ctx.restore();
+    }
     for(const f of gs.effects) Renderer.drawEffect(f,sx(f),sy(f),tile);
     ctx.restore();
     if(gs.fade>0) Renderer.rect(0,73,W,bottom-73,'#080811',gs.fade*4);
@@ -309,6 +330,63 @@ const Renderer = {
       Renderer.roundRect((W-width)/2,y-16,width,28,6,'#0d0b18ee');
       Renderer.text(gs.notification.text,W/2,y+3,Math.min(12,(W-30)/(gs.notification.text.length*0.61)),'#ffdb98','center');
     }
+  },
+
+  drawWarning(gs,e,w,sx,sy,tile) {
+    const {ctx}=Renderer;
+    const progress=1-w.time/w.duration;
+    if(w.length) {
+      ctx.save();
+      ctx.translate(sx(e),sy(e));
+      ctx.rotate(w.angle);
+      const width=w.radius*tile, length=w.length*tile;
+      Renderer.rect(0,-width,length,2*width,'#fb433d',0.3);
+      Renderer.rect(0,-width,length*progress,3,'#ffd08b');
+      Renderer.rect(0,width-3,length*progress,3,'#ffd08b');
+      ctx.strokeStyle='#fff2d9'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.moveTo(length-10,-8); ctx.lineTo(length,0);
+      ctx.lineTo(length-10,8); ctx.stroke();
+      ctx.restore();
+      return;
+    }
+    if(w.angles?.length) {
+      ctx.save();
+      ctx.translate(sx(e),sy(e));
+      for(const angle of w.angles) {
+        const dx=Math.cos(angle), dy=Math.sin(angle);
+        let length=0;
+        while(length<7 && Dungeon.fits(gs.map,e.x+dx*length,e.y+dy*length,0.09)) length+=0.12;
+        ctx.save();
+        ctx.rotate(angle);
+        const width=tile*0.78;
+        Renderer.rect(0,-width/2,length*tile,width,'#ff5151',0.14+0.12*progress);
+        ctx.setLineDash([5,4]);
+        ctx.lineWidth=2; ctx.strokeStyle='#ff9486';
+        ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(length*tile,0); ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+      Renderer.circle(sx(e),sy(e),tile*(e.isBoss?0.88:0.63),'#ffe19d',3,progress);
+      return;
+    }
+    const x=sx(w),y=sy(w),r=w.radius*tile;
+    if(w===e.mark) {
+      Renderer.circle(x,y,r,'#ff6aab',2,1,'#dd216a66');
+      Renderer.circle(x,y,r*(1-progress),'#ffc5e1',2);
+      Renderer.heading('MOVE',x,y-r-7,12,'#ffafd5','monospace');
+      return;
+    }
+    if(w.inner) {
+      ctx.fillStyle='#ff355e52';
+      ctx.beginPath();
+      ctx.arc(x,y,r,0,Math.PI*2);
+      ctx.arc(x,y,w.inner*tile,0,Math.PI*2,true);
+      ctx.fill('evenodd');
+      Renderer.circle(x,y,w.inner*tile,'#84ffdf',2,1,'#49ffe125');
+      Renderer.circle(x,y,r,'#ff6781',1);
+    } else Renderer.circle(x,y,r,'#ff655f',1,1,'#fa31394f');
+    Renderer.circle(x,y,r,'#ffcf96',3,progress);
+    Renderer.text('!',x,y-r-4,14,'#ffb498','center');
   },
 
   drawEffect(f,x,y,tile) {
@@ -334,10 +412,14 @@ const Renderer = {
       ctx.rotate(f.angle);
       ctx.shadowColor=f.color; ctx.shadowBlur=6;
       if(f.type==='slash') {
-        ctx.lineWidth=4;
-        ctx.beginPath();
-        ctx.arc(0,0,r*0.88,-f.arc+u*f.arc,u*f.arc);
-        ctx.stroke();
+        if(f.reverse) ctx.scale(1,-1);
+        const tip=f.arc*(2*u-1);
+        for(let i=0;i<5;i++) {
+          ctx.lineWidth=5-i;
+          ctx.beginPath();
+          ctx.arc(0,0,r*0.88,tip-(i+1)*f.arc*0.16,tip-i*f.arc*0.16);
+          ctx.stroke();
+        }
       } else {
         ctx.fillRect(0,-1.5,r,3);
         ctx.fillRect(r-5,-5,10,10);
@@ -350,7 +432,8 @@ const Renderer = {
     Renderer.clear('#100d19');
     const size=Math.min(W-32,H-166);
     const top=(H-size)/2;
-    Renderer.heading('Floor '+gs.floor,W/2,top-36,26);
+    Renderer.heading(Dungeon.theme(gs.floor).name,W/2,top-42,24);
+    Renderer.text('FLOOR '+gs.floor,W/2,top-16,12,'#bfaecb','center');
     Renderer.drawMinimap(gs,(W-size)/2,top,size,size);
     for(const [i,label] of ['You','Enemies','Stairs'].entries()) {
       Renderer.text(label,W/2+(i-1)*95,H-top+26,13,['#74f3ff','#ff875e','#ffdf80'][i],'center');
@@ -431,7 +514,8 @@ const Renderer = {
     Renderer.clear('#030010');
     const p = gs.player;
 
-    Renderer.text('PAUSED   /   TAP TO RESUME', W/2, 28, 16, '#d8e', 'center');
+    Renderer.roundRect(8,6,W-16,34,6,'#382943');
+    Renderer.text('PAUSED   /   TAP TO RESUME', W/2, 28, 15, '#ffdfac', 'center');
 
     // Equipment
     Renderer.text('EQUIPPED', 8, 52, 10, '#baa');
@@ -482,7 +566,18 @@ const Renderer = {
       Renderer.text(it.type==='consumable'?'USE':'EQUIP',W/2-69,H-23,14,'#ebdcff','center');
       Renderer.text('DROP',W/2+69,H-23,14,'#ffbea8','center');
     } else {
-      Renderer.text('Tap an item to inspect it', W/2, H-14, 10, '#aaa', 'center');
+      const finisher={warrior:'Spin and hit every foe in reach',rogue:'Pierce armor with a heavy strike',
+        mage:'Chain a bolt to two more foes'}[p.classId];
+      const y=Math.min(170+Math.ceil(p.inventory.length/2)*32,H-104);
+      Renderer.roundRect(8,y,W-16,98,6,'#1e192d');
+      Renderer.text('THIRD HIT  /  '+p.name.toUpperCase(),20,y+19,12,'#ffd28a');
+      Renderer.text(finisher,20,y+37,12,'#fff3df');
+      Renderer.text('Dash just before impact to ready it.',20,y+54,12,'#8aeadd');
+      Renderer.text('Hold Attack and slide to Dash or Skill.',20,y+72,11,'#e7def4');
+      Renderer.text('Space attack   Shift dash   Z skill',20,y+88,11,'#bbafcd');
+      if(H-y>144 && p.inventory.length) {
+        Renderer.text('Tap an item to inspect it',W/2,y+125,12,'#c6bcd2','center');
+      }
     }
   },
 

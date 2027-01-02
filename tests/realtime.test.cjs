@@ -234,3 +234,155 @@ test('pursuit finds a path around a blind corner',()=>{
   frames(330);
   assert.ok(p.hp<p.maxHp);
 });
+
+test('holding attack never wastes a cooldown, a short tap buffers across recovery',()=>{
+  const {enemy,UI,p,frames,Game}=arena();
+  UI.keys.add('attack');
+  frames(16);
+  assert.equal(p.attackCd,0);
+  const e=enemy(1,0);
+  frames(1);
+  assert.ok(e.hp<e.maxHp);
+  UI.keys.clear();
+  frames(22);
+  Game.handleInput('attack');
+  frames(8);
+  assert.equal(e.hp,0);
+  assert.equal(p.chain,2);
+  frames(90);
+  assert.equal(p.chain,0);
+});
+
+test('Warrior finisher sweeps behind, once, and cannot pass through walls',()=>{
+  const {enemy,p,Combat,gs}=arena();
+  const front=enemy(0.8,0),back=enemy(-1,0);
+  const hidden=enemy(0,1.6);
+  gs.map[11][10]=2;
+  p.chain=2;
+  Combat.attack(gs);
+  assert.ok(front.hp<front.maxHp && back.hp<back.maxHp);
+  assert.equal(hidden.hp,hidden.maxHp);
+  assert.equal(p.chain,0);
+});
+
+test('Rogue finisher pierces armor, Mage finisher jumps to two other foes at most',()=>{
+  const rogue=arena('rogue');
+  const golem=rogue.enemy(1,0,'golem');
+  rogue.p.chain=2;
+  rogue.Combat.attack(rogue.gs);
+  assert.ok(golem.maxHp-golem.hp>rogue.p.atk-golem.def);
+  const mage=arena('mage');
+  mage.p.chain=2;
+  const foes=[1,2,3,4].map(x=>mage.enemy(x,0));
+  mage.Combat.attack(mage.gs);
+  assert.equal(foes.filter(e=>e.hp<e.maxHp).length,3);
+});
+
+test('only late dashes through a threatened location prepare a finisher',()=>{
+  for(const [wait,chain] of [[2,0],[19,2]]) {
+    const {enemy,Game,p,frames}=arena();
+    enemy(-1,0);
+    frames(wait);
+    Game.handleInput('dash');
+    assert.equal(p.chain,chain);
+    frames(35);
+    assert.equal(p.hp,p.maxHp);
+  }
+});
+
+test('Lich fires a traveling shot that can be sidestepped or blocked by terrain',()=>{
+  for(const choice of ['stand','wall','dodge']) {
+    const {enemy,p,frames,gs,UI}=arena();
+    enemy(4,0,'lich');
+    frames(45);
+    assert.equal(gs.shots.length,1);
+    assert.equal(p.hp,p.maxHp);
+    if(choice==='wall') gs.map[10][12]=2;
+    if(choice==='dodge') UI.keys.add('up');
+    frames(60);
+    assert.equal(p.hp<p.maxHp,choice==='stand');
+    if(choice==='stand') assert.ok(p.statusEffects.curse);
+    if(choice==='wall') assert.equal(gs.shots.length,0);
+  }
+});
+
+test('Bone Volley splits, freezes on pause, survives reload and clears on descent',()=>{
+  const {enemy,Game,gs,frames}=arena();
+  const e=enemy(3,0,'colossus');
+  e.skills=e.skills.filter(s=>s.name==='Bone Volley');
+  frames(52);
+  assert.equal(gs.shots.length,3);
+  assert.equal(new Set(gs.shots.map(s=>s.vy)).size,3);
+  const saved=JSON.stringify(gs.shots);
+  Game.pause();
+  frames(70);
+  assert.equal(JSON.stringify(gs.shots),saved);
+  gs.shots=[];
+  Game.loadGame();
+  assert.equal(JSON.stringify(gs.shots),saved);
+  Game.enterFloor(6);
+  assert.equal(gs.shots.length,0);
+});
+
+test('Karath opens phase two with Dark Nova, with a safe center and dangerous outer ring',()=>{
+  for(const range of [0.9,2]) {
+    const {enemy,p,gs,Combat,frames}=arena();
+    const e=enemy(range,0,'karath');
+    Combat.damageEnemy(gs,e,e.maxHp/2);
+    frames(1);
+    assert.equal(e.windup.name,'Dark Nova');
+    assert.ok(e.windup.inner>0);
+    frames(66);
+    assert.equal(p.hp<p.maxHp,range>1.18);
+  }
+});
+
+test('a charging orc commits to its lane and a sidestep avoids damage',()=>{
+  for(const move of [true,false]) {
+    const {enemy,p,UI,frames}=arena();
+    const e=enemy(3,0,'orc');
+    frames(10);
+    assert.ok(e.windup.length>0);
+    if(move) UI.keys.add('up');
+    frames(52);
+    assert.ok(e.x<11);
+    assert.equal(p.hp===p.maxHp,move);
+  }
+});
+
+test('boss floors reserve space to maneuver away from spawn',()=>{
+  const {Dungeon}=arena();
+  for(const floor of [5,10]) {
+    for(let i=0;i<12;i++) {
+      const {bossRoom:r,startX,startY,enemies}=Dungeon.generate(floor);
+      assert.equal(enemies.filter(e=>e.isBoss).length,1);
+      assert.ok(r.w>=9 && r.h>=9);
+      assert.ok(Math.hypot(r.cx-startX,r.cy-startY)>=21);
+    }
+  }
+});
+
+test('the curse after Dark Nova stays where it appeared and permits a sidestep',()=>{
+  for(const move of [false,true]) {
+    const {enemy,p,UI,frames}=arena();
+    const e=enemy(1,0,'karath');
+    e.novaResolved=true;
+    e.recovery=2;
+    frames(1);
+    assert.equal(e.mark.x,p.x);
+    if(move) UI.keys.add('up');
+    frames(55);
+    assert.equal(e.mark,null);
+    assert.equal(p.hp<p.maxHp,!move);
+    assert.equal(!!p.statusEffects.curse,!move);
+  }
+});
+
+test('seeded controller can take each class from spawn through both bosses to victory',()=>{
+  const {simulate}=require('./run-simulation.cjs');
+  for(const key of ['warrior','rogue','mage']) {
+    const result=simulate(key,1,true);
+    assert.equal(result.scene,'victory',key);
+    assert.ok(result.kills>=2 && result.dodges>0);
+  }
+});

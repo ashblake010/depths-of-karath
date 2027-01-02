@@ -32,3 +32,8 @@ svg {width:36%; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap
   #btn-skill {bottom:88px; right:16px}
   #btn-dash {right:90px; bottom:29px}
 }
+#btn-attack.charged {
+  border-color:#ffe88b; color:#fff5bd;
+  background:linear-gradient(#bf702a,#7a3418);
+  box-shadow:0 0 15px #ffaf4999,inset 0 0 0 3px #773916;
+}

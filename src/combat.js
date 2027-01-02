@@ -35,34 +35,50 @@ const Combat = {
       else UI.notify(gs,e.name+'  ·  +'+e.xp+' XP',1.1);
     } else if(e.isBoss && !e.inPhase2 && e.hp<=e.maxHp*0.5) {
       e.inPhase2=true;
+      e.phaseOpener=true;
+      // The ordinary attack and the ground curse run on separate clocks.
+      if(e.sprite==='karath') e.curseDelay=0;
       e.atk=Math.floor(e.atk*1.2);
       Sound.play('boss_appear');
       UI.notify(gs,e.name+'  ·  Phase II');
     }
   },
 
-  attack(gs) {
+  // A held button waits for a target. An empty tap still shows the swing,
+  // without using the attack timer or advancing the chain.
+  attack(gs, tap=false) {
     const p=gs.player, cls=CLASSES[p.classId];
-    if(p.attackCd>0 || p.dash>0) return;
+    if(p.attackCd>0 || p.dash>0) return false;
     const targets=Combat.nearby(gs,cls.reach);
     const target=targets[0];
+    if(!target && !tap) return false;
     const angle=target ? Math.atan2(target.y-p.y,target.x-p.x) : p.facing;
-    const mage=p.classId==='mage';
-    const arc=p.classId==='warrior' ? 1.32 : 0.72;
-    p.attackCd=cls.interval;
+    const mage=p.classId==='mage', warrior=p.classId==='warrior';
+    const finisher=!!target && p.chain===2;
+    const arc=warrior ? (finisher ? Math.PI : 1.32) : 0.72;
+    const color=finisher ? '#ffbf54' : p.critNext ? '#ff9466' : mage ? '#89eaff' : '#fff1c4';
     if(mage) {
-      const range=target ? Combat.distance(p,target) : cls.reach;
-      let length=0;
-      while(length+0.1<range && Dungeon.walkable(gs.map,p.x+Math.cos(angle)*(length+0.1),
-        p.y+Math.sin(angle)*(length+0.1))) length+=0.1;
-      Combat.fx(gs,p,'bolt','#89eaff',length,0.19,{angle});
-    } else Combat.fx(gs,p,'slash',p.critNext?'#ffa359':'#fff1c4',cls.reach,0.19,{angle,arc});
-    Sound.play(target ? (p.critNext ? 'crit' : 'enemy_hit') : 'attack');
+      if(target) Combat.bolt(gs,p,target,color);
+      else Combat.fx(gs,p,'ring',color,0.6,0.14);
+    } else {
+      Combat.fx(gs,p,'slash',color,cls.reach,0.19,{angle,arc,reverse:p.chain===1});
+    }
+    if(!target) return true;
+    Sound.play(p.critNext || finisher ? 'crit' : 'enemy_hit');
+    p.attackCd=cls.interval;
+    p.chain=finisher ? 0 : p.chain+1;
+    p.chainTime=1.4;
+    p.swing=0.14;
+    p.swingAngle=angle;
+    if(finisher) Combat.fx(gs,p,'sparks',color,0.86);
 
     for(const e of targets) {
       const bearing=Math.atan2(e.y-p.y,e.x-p.x);
       if(Math.cos(bearing-angle)<Math.cos(arc)) continue;
-      let damage=Math.max(1,Player.getEffectiveAtk(p)-(mage?Math.floor(e.def/2):e.def));
+      const attack=Player.getEffectiveAtk(p);
+      const armor=mage ? Math.floor(e.def/2) : e.def;
+      let damage=Math.max(1,attack-armor);
+      if(finisher) damage+=Math.ceil(attack*(p.classId==='rogue'?0.55:0.32));
       if(p.critNext) { damage*=2; p.critNext=false; }
       const effect=p.equipment.weapon?.effect;
       if(effect==='drain') p.hp=Math.min(p.maxHp,p.hp+Math.min(3,e.hp));
@@ -71,14 +87,42 @@ const Combat = {
         Combat.stun(e,0.75);
         e.resist=2.5;
       }
-      Combat.damageEnemy(gs,e,damage,mage?'#93e9ff':'#ffe3ac');
-      if(mage) break;
+      Combat.damageEnemy(gs,e,damage,color);
+      if(mage) {
+        if(finisher) Combat.chainBolt(gs,e,damage,color);
+        break;
+      }
+    }
+    return true;
+  },
+
+  bolt(gs,from,to,color) {
+    Combat.fx(gs,from,'bolt',color,Combat.distance(from,to),0.19,
+      {angle:Math.atan2(to.y-from.y,to.x-from.x)});
+  },
+
+  chainBolt(gs,origin,damage,color) {
+    const hit=new Set([origin]);
+    let from=origin;
+    for(let i=0;i<2;i++) {
+      const next=gs.enemies.filter(e=>e.alive && !hit.has(e) &&
+        Combat.distance(e,from)<=2.5 && Combat.distance(e,gs.player)<=Dungeon.VISION &&
+        Dungeon.clearPath(gs.map,from,e))
+        .sort((a,b)=>Combat.distance(a,from)-Combat.distance(b,from))[0];
+      if(!next) break;
+      Combat.bolt(gs,from,next,color);
+      Combat.damageEnemy(gs,next,Math.ceil(damage*0.65),color);
+      hit.add(next);
+      from=next;
     }
   },
 
   stun(e,time) {
     e.stun=e.isBoss ? time*0.5 : time;
+    if(e.windup?.inner) e.novaResolved=true;
+    e.mark=null;
     e.windup=null;
+    e.rush=null;
   },
 
   skill(gs) {
@@ -147,44 +191,164 @@ const Combat = {
     }
   },
 
-  // Fix the strike location at the beginning of the tell. Moving out dodges it.
+  // Lock aim before the damage window. The renderer uses this same geometry.
   prepare(e,p) {
-    let skill={name:e.name,dmgMult:1,hits:1,effect:e.effect};
+    let skill={name:e.name,dmgMult:1,effect:e.effect};
     if(e.isBoss) {
       const choices=e.skills.filter(s=>!s.phase2 || e.inPhase2);
       let roll=Math.random()*choices.reduce((total,s)=>total+s.prob,0);
       skill=choices.find(s=>(roll-=s.prob)<=0) || choices[0];
+      if(e.mark && skill.name==='Dark Nova') skill=choices[0];
+      if(e.phaseOpener) {
+        skill=choices.find(s=>s.phase2 || s.name==='Bone Volley') || skill;
+        e.phaseOpener=false;
+      } else if(Combat.distance(e,p)>2.35) {
+        skill=choices.find(s=>s.name==='Bone Volley' || s.name==='Soul Drain') || skill;
+      }
     }
-    const nova=skill.name==='Dark Nova';
-    const duration=nova ? 1.05 : e.isBoss ? 0.79 : e.range>2 ? 0.77 : 0.45;
-    e.windup={...skill,x:p.x,y:p.y,radius:nova ? 2.45 : e.isBoss ? 1.36 : 0.92,
-      duration,time:duration};
+    if(Combat.canRush(e) && Combat.distance(e,p)>1.2) {
+      const angle=Math.atan2(p.y-e.y,p.x-e.x);
+      const length=Math.min(4,Combat.distance(e,p)+0.65);
+      e.windup={...skill,x:e.x,y:e.y,angle,length,radius:0.6,time:0.57,duration:0.57};
+      return;
+    }
+    const nova=skill.name==='Dark Nova', stomp=skill.name==='Stomp';
+    const spread=skill.name==='Bone Volley' ? skill.hits : e.sprite==='dragon' ? 3 :
+      e.sprite==='lich' || skill.name==='Soul Drain' ? 1 : 0;
+    const duration=nova ? 1.05 : e.isBoss ? 0.79 : spread ? 0.68 : 0.45;
+    const origin=stomp || nova ? e : p;
+    const radius=nova ? 4.25 : stomp ? 2.65 : e.isBoss ? 1.36 : 0.92;
+    const angle=Math.atan2(p.y-e.y,p.x-e.x);
+    const angles=Array.from({length:spread},(_,i)=>angle+(i-(spread-1)/2)*0.37);
+    e.windup={...skill,x:origin.x,y:origin.y,radius,inner:nova?1.18:0,
+      angles,duration,time:duration};
+  },
+
+  canRush(e) { return e.sprite==='orc' || e.sprite==='vampire'; },
+
+  inDanger(point,zone) {
+    if(zone.length) {
+      const dx=point.x-zone.x, dy=point.y-zone.y;
+      const along=dx*Math.cos(zone.angle)+dy*Math.sin(zone.angle);
+      return along>=0 && along<=zone.length &&
+        Math.abs(dx*Math.sin(zone.angle)-dy*Math.cos(zone.angle))<=zone.radius;
+    }
+    const d=Combat.distance(point,zone);
+    return d<=zone.radius && d>=(zone.inner || 0);
+  },
+
+  // A precise dash sets up the next class finisher even if you dash out
+  // of the danger area before the damage check.
+  onDash(gs) {
+    const p=gs.player;
+    const imminent=gs.enemies.some(e=>e.alive && [e.windup,e.mark].some(w=>
+      w && !w.angles?.length && w.time<=0.21 &&
+      Combat.inDanger(p,w) && Dungeon.clearPath(gs.map,e,p)));
+    const incoming=gs.shots.some(s=>{
+      const dx=p.x-s.x, dy=p.y-s.y;
+      const t=(dx*s.vx+dy*s.vy)/(s.vx**2+s.vy**2);
+      return t>=0 && t<=Math.min(s.life,0.21) && Math.hypot(dx-s.vx*t,dy-s.vy*t)<=s.radius &&
+        Dungeon.clearPath(gs.map,s,p);
+    });
+    if(imminent || incoming) {
+      p.chain=2;
+      p.chainTime=2;
+      p.attackCd=0;
+      Combat.label(gs,p,'PERFECT','#77ffed');
+      Combat.fx(gs,p,'ring','#77ffed',1.45);
+    }
+  },
+
+  hitPlayer(gs,source,hit) {
+    const p=gs.player;
+    if(p.guard>0) { Combat.label(gs,p,'BLOCK','#7af6ff'); return; }
+    if(p.invulnerable>0) return;
+    const defense=hit.ignoreArmor ? 0 : Player.getEffectiveDef(p);
+    let dmg=Math.max(1,Math.floor(hit.atk*hit.dmgMult)-defense);
+    if(['drain','lifedrain'].includes(hit.effect)) {
+      const drain=Math.min(p.hp,Math.max(3,Math.floor(p.hp*(hit.effect==='drain'?0.1:0.15))));
+      dmg+=drain;
+      if(source?.alive) source.hp=Math.min(source.maxHp,source.hp+drain);
+    } else if(hit.effect) Combat.afflict(p,hit.effect);
+    p.hp=Math.max(0,p.hp-dmg);
+    p.invulnerable=0.26;
+    p.flash=0.15;
+    Combat.label(gs,p,'−'+dmg,'#ff8d87');
+    Sound.play('player_hit');
   },
 
   strike(gs,e) {
     const p=gs.player, w=e.windup;
-    Combat.fx(gs,w,'ring','#ff655e',w.radius,0.21);
-    if(Combat.distance(p,w)<=w.radius && Dungeon.clearPath(gs.map,e,p)) {
-      if(p.guard>0) Combat.label(gs,p,'BLOCK','#7af6ff');
-      else if(!p.invulnerable) {
-        let dmg=Math.max(1,Math.floor(e.atk*w.dmgMult)-(w.ignoreArmor?0:Player.getEffectiveDef(p)));
-        if(['drain','lifedrain'].includes(w.effect)) {
-          const drain=Math.min(p.hp,Math.max(3,Math.floor(p.hp*(w.effect==='drain'?0.1:0.15))));
-          dmg+=drain;
-          e.hp=Math.min(e.maxHp,e.hp+drain);
-        } else if(w.effect) Combat.afflict(p,w.effect);
-        p.hp=Math.max(0,p.hp-dmg);
-        p.invulnerable=0.26;
-        p.flash=0.15;
-        Combat.label(gs,p,'−'+dmg,'#ff8d87');
-        Sound.play('player_hit');
+    if(w.length) {
+      e.rush={...w,remaining:w.length};
+    } else if(w.angles?.length) {
+      const speed=e.isBoss ? 5.4 : 4.6;
+      for(const angle of w.angles) {
+        gs.shots.push({x:e.x,y:e.y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,
+          radius:0.39,life:1.55,owner:e.id,atk:e.atk,dmgMult:w.dmgMult,effect:w.effect,
+          color:e.sprite==='dragon'?'#ff943f':e.sprite==='colossus'?'#ffcd9c':'#ec86ff'});
       }
+      Sound.play('attack');
+    } else {
+      Combat.fx(gs,w,'ring','#ff655e',w.radius,0.21);
+      if(Combat.inDanger(p,w) && Dungeon.clearPath(gs.map,e,p))
+        Combat.hitPlayer(gs,e,{...w,atk:e.atk});
     }
-    if(--w.hits>0) { w.time=w.duration=0.33; }
-    else {
-      e.windup=null;
-      e.recovery=e.inPhase2 ? 0.58 : e.isBoss ? 1.05 : 0.88;
+    if(w.inner) e.novaResolved=true;
+    e.windup=null;
+    e.recovery=e.inPhase2 ? 0.58 : e.isBoss ? 1.05 : 0.88;
+  },
+
+  updateShots(gs,dt) {
+    for(let i=gs.shots.length-1;i>=0;i--) {
+      const s=gs.shots[i];
+      s.x+=s.vx*dt;
+      s.y+=s.vy*dt;
+      s.life-=dt;
+      if(s.life>0 && Dungeon.fits(gs.map,s.x,s.y,0.09)) {
+        if(Combat.distance(gs.player,s)>s.radius) continue;
+        Combat.hitPlayer(gs,gs.enemies.find(e=>e.id===s.owner),s);
+      }
+      Combat.fx(gs,s,'sparks',s.color,0.45,0.15);
+      gs.shots.splice(i,1);
     }
+  },
+
+  advanceRush(gs,e,dt) {
+    const r=e.rush;
+    const step=Math.min(r.remaining,10*dt);
+    const x=e.x+Math.cos(r.angle)*step,y=e.y+Math.sin(r.angle)*step;
+    const p=gs.player;
+    if(!Dungeon.fits(gs.map,x,y)) { e.rush=null; return; }
+    if(Math.hypot(x-p.x,y-p.y)<=r.radius && Dungeon.clearPath(gs.map,e,p)) {
+      Combat.hitPlayer(gs,e,{...r,atk:e.atk});
+      e.rush=null;
+      return;
+    }
+    Combat.fx(gs,e,'trail','#ff7051',0.29,0.12);
+    e.x=x; e.y=y;
+    r.remaining-=step;
+    if(r.remaining<=0) e.rush=null;
+  },
+
+  updateCurse(gs,e,dt) {
+    const p=gs.player;
+    if(e.mark) {
+      const mark=e.mark;
+      mark.time-=dt;
+      if(mark.time>0) return;
+      Combat.fx(gs,mark,'sparks','#ff67ad',mark.radius);
+      if(Combat.inDanger(p,mark) && Dungeon.clearPath(gs.map,e,p)) {
+        Combat.hitPlayer(gs,e,{atk:e.atk,dmgMult:1.45,ignoreArmor:true,effect:'curse'});
+      }
+      e.mark=null;
+      e.curseDelay=1.1;
+      return;
+    }
+    e.curseDelay=Math.max(0,(e.curseDelay||0)-dt);
+    if(e.curseDelay || e.windup?.inner || Combat.distance(e,p)>5 ||
+      !Dungeon.clearPath(gs.map,e,p)) return;
+    e.mark={x:p.x,y:p.y,radius:1.3,duration:0.88,time:0.88};
   },
 
   updateEnemy(gs,e,dt) {
@@ -192,6 +356,8 @@ const Combat = {
     if(!e.alive) return;
     for(const key of ['flash','stun','resist','recovery']) e[key]=Math.max(0,(e[key]||0)-dt);
     if(e.stun>0) return;
+    if(e.novaResolved) Combat.updateCurse(gs,e,dt);
+    if(e.rush) { Combat.advanceRush(gs,e,dt); return; }
     if(e.windup) {
       e.windup.time-=dt;
       if(e.windup.time<=0) Combat.strike(gs,e);
@@ -206,10 +372,11 @@ const Combat = {
       e.spotted=true;
       if(e.isBoss) Sound.play('boss_appear');
     }
-    e.range=e.isBoss ? 2.35 : ['lich','dragon'].includes(e.sprite) ? 4.1 : 1.15;
-    if(d<=e.range && Dungeon.clearPath(gs.map,e,p)) {
-      if(!e.recovery) Combat.prepare(e,p);
-    } else {
+    const range=e.isBoss ? 4.4 : ['lich','dragon'].includes(e.sprite) ? 4.1 :
+      Combat.canRush(e) ? 3.35 : 1.15;
+    const clear=d<=range && Dungeon.clearPath(gs.map,e,p);
+    if(clear && !e.recovery) Combat.prepare(e,p);
+    else if(!clear || (d>1.15 && (e.isBoss || Combat.canRush(e)))) {
       const speed={rat:2.65,spider:2.8,zombie:1.5,golem:1.55,vampire:2.9}[e.sprite] || 2.15;
       Dungeon.chase(gs,e,speed*(e.inPhase2?1.35:1)*dt);
     }

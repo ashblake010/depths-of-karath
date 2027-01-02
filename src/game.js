@@ -77,8 +77,9 @@ const Game = {
     gs.fade=Math.max(0,gs.fade-dt);
     if(gs.notification) gs.notification.time-=dt;
     gs.effects=gs.effects.filter(f=>(f.time-=dt)>0);
-    for(const key of ['skillCd','attackCd','dashCd','invulnerable','guard','flash'])
+    for(const key of ['skillCd','attackCd','dashCd','invulnerable','guard','flash','swing','chainTime'])
       p[key]=Math.max(0,p[key]-dt);
+    if(!p.chainTime) p.chain=0;
     for(const stat of ['atk','def']) {
       const buffs=p.tempBuffs;
       if(buffs[stat+'Time']>0 && (buffs[stat+'Time']-=dt)<=0) buffs[stat]=0;
@@ -107,10 +108,12 @@ const Game = {
 
     const changed=Dungeon.explore(gs);
     if(changed) Game.pickup(gs);
-    if(UI.attackTap || UI.attackPointer!==null || UI.keys.has('attack')) {
-      Combat.attack(gs);
-      UI.attackTap=false;
+    if(UI.attackBuffer>0 || UI.attackPointer!==null || UI.keys.has('attack')) {
+      const used=Combat.attack(gs,UI.attackBuffer>0);
+      UI.attackBuffer=used ? 0 : Math.max(0,UI.attackBuffer-dt);
     }
+    Combat.updateShots(gs,dt);
+    if(p.hp<=0) { Game.finish('gameOver'); return; }
     for(const e of gs.enemies) {
       if(e.alive) Combat.updateEnemy(gs,e,dt);
       if(p.hp<=0) { Game.finish('gameOver'); return; }
@@ -153,10 +156,11 @@ const Game = {
     if(action==='inv' || action==='back') Game.pause();
     if(action==='map') Game.setState('map');
     if(action==='level' && p.pendingPoints) Game.setState('levelUp');
-    if(action==='attack') UI.attackTap=true;
+    if(action==='attack') UI.attackBuffer=0.16;
     if(action==='skill') Combat.skill(gs);
     if(action==='dash' && !p.dashCd) {
       const dir=UI.direction();
+      Combat.onDash(gs);
       p.dashAngle=dir.x||dir.y ? Math.atan2(dir.y,dir.x) : p.facing;
       p.dash=0.15;
       p.invulnerable=0.29;
@@ -253,10 +257,11 @@ const Game = {
   enterFloor(floor) {
     const gs=Game.gs;
     const {map,revealed,rooms,enemies,items,startX,startY}=Dungeon.generate(floor);
-    Object.assign(gs,{floor,map,revealed,rooms,enemies,items});
-    Object.assign(gs.player,{x:startX,y:startY,dash:0,invulnerable:0.6});
+    Object.assign(gs,{floor,map,revealed,rooms,enemies,items,shots:[]});
+    Object.assign(gs.player,{x:startX,y:startY,dash:0,invulnerable:0.6,chain:0,chainTime:0,swing:0});
     Game.ready();
-    UI.notify(gs,floor===1?'Hold Attack  ·  Dash out of red circles':'Floor '+floor,3);
+    UI.notify(gs,floor===1?'Hold Attack  ·  Dash out of red circles':
+      'Floor '+floor+'  ·  '+Dungeon.theme(floor).name,3);
     Game.saveGame();
   },
 
@@ -265,10 +270,11 @@ const Game = {
     const p=gs.player;
     gs.tileX=gs.tileY=null;
     gs.effects=[];
+    gs.shots??=[];
     gs.fade=0.25;
     gs.notification=null;
     Object.assign(p,{flash:0,stride:0,walking:false});
-    for(const key of ['facing','dash','dashCd','attackCd','guard','invulnerable']) p[key]??=0;
+    for(const key of ['facing','dash','dashCd','attackCd','guard','invulnerable','chain','chainTime','swing']) p[key]??=0;
     p.regenTime??=1;
     p.bonusHp??=0;
     Dungeon.explore(gs);
@@ -294,7 +300,7 @@ const Game = {
     gs.autosave=0;
     const {player,floor,map,revealed,rooms,enemies,items}=gs;
     try {
-      localStorage.setItem('dok_save',JSON.stringify({version:3,player,floor,rooms,enemies,items,
+      localStorage.setItem('dok_save',JSON.stringify({version:4,player,floor,rooms,enemies,items,shots:gs.shots,
         map:map.map(r=>Array.from(r)),revealed:revealed.map(r=>Array.from(r))}));
       localStorage.setItem('dok_meta',JSON.stringify(gs.meta));
       gs.hasSave=true;
@@ -307,7 +313,7 @@ const Game = {
   loadGame() {
     const gs=Game.gs;
     try {
-      const {version,player,floor,map,revealed,rooms,enemies,items}=JSON.parse(localStorage.getItem('dok_save'));
+      const {version,player,floor,map,revealed,rooms,enemies,items,shots=[]}=JSON.parse(localStorage.getItem('dok_save'));
       if(!version) {
         // Translate old action counts into seconds on the first resume.
         for(const status of Object.values(player.statusEffects)) {
@@ -322,7 +328,7 @@ const Game = {
           if(data) it.desc=data.desc;
         }
       }
-      Object.assign(gs,{player,floor,map,revealed,rooms,enemies,items});
+      Object.assign(gs,{player,floor,map,revealed,rooms,enemies,items,shots});
       Game.ready();
     } catch {
       gs.hasSave=false;
