@@ -1,123 +1,111 @@
-// ── UI Module ──────────────────────────────────────────────────────────────
-const UI={
-  overlay:null,
+const UI = {
+  keys:new Set(), stick:null, attackPointer:null, attackTap:false,
 
-  init(onInput){
-    UI.overlay=document.getElementById('overlay');
-    UI._buildControls(onInput);
-  },
-
-  _buildControls(onInput){
-    const ov=UI.overlay;
-    ov.innerHTML='';
-
-    // HUD buttons (shown during dungeon & combat)
-    // D-pad (dungeon only - toggled by showDpad)
-    const dpad=document.createElement('div');
-    dpad.id='dpad'; dpad.style.cssText=`
-      position:absolute; bottom:20px; left:16px;
-      display:grid; grid-template-columns:48px 48px 48px;
-      grid-template-rows:48px 48px 48px; gap:4px; touch-action:none;`;
-    const dirs=[
-      ['',    '',  ''],
-      ['⬆',  '⬛', ''],
-      ['⬅',  '⬛', '⮕'],
-      ['',    '⬇', ''],
-    ];
-    const dpadBtns=[
-      {id:'up',   txt:'▲', row:0,col:1},
-      {id:'left',  txt:'◀', row:1,col:0},
-      {id:'right', txt:'▶', row:1,col:2},
-      {id:'down',  txt:'▼', row:2,col:1},
-    ];
-    dpadBtns.forEach(b=>{
-      const btn=document.createElement('button');
-      btn.id='btn-'+b.id; btn.textContent=b.txt;
-      btn.style.cssText=`
-        grid-row:${b.row+1}; grid-column:${b.col+1};
-        background:#1a0030; border:1px solid #5020a0; color:#c8a;
-        font-size:20px; border-radius:8px; cursor:pointer;
-        -webkit-tap-highlight-color:transparent; user-select:none; touch-action:none;`;
-      btn.addEventListener('touchstart',e=>{e.preventDefault();onInput(b.id);},{passive:false});
-      btn.addEventListener('mousedown',()=>onInput(b.id));
-      dpad.appendChild(btn);
-    });
-    ov.appendChild(dpad);
-
-    // Action buttons (dungeon)
-    const actions=document.createElement('div');
-    actions.id='action-btns'; actions.style.cssText=`
-      position:absolute; bottom:20px; right:16px;
-      display:flex; flex-direction:column; gap:8px;`;
-    [{id:'skill',txt:'SKILL',color:'#a04020'},{id:'inv',txt:'BAG',color:'#204080'}].forEach(b=>{
-      const btn=document.createElement('button');
-      btn.id='btn-'+b.id; btn.textContent=b.txt;
-      btn.style.cssText=`
-        width:64px; height:48px; background:${b.color}88; border:1px solid ${b.color};
-        color:#fff; font-size:12px; border-radius:8px; cursor:pointer;
-        -webkit-tap-highlight-color:transparent; user-select:none;`;
-      btn.addEventListener('touchstart',e=>{e.preventDefault();onInput(b.id);},{passive:false});
-      btn.addEventListener('mousedown',()=>onInput(b.id));
-      actions.appendChild(btn);
-    });
-    ov.appendChild(actions);
-
-    // Combat buttons (hidden by default)
-    const cbDiv=document.createElement('div');
-    cbDiv.id='combat-btns'; cbDiv.style.cssText=`
-      position:absolute; bottom:20px; left:0; right:0;
-      display:none; justify-content:center; gap:10px; flex-wrap:wrap;`;
-    [{id:'attack',txt:'ATTACK',color:'#a02020'},
-     {id:'cskill',txt:'SKILL', color:'#804020'},
-     {id:'citem', txt:'ITEM',  color:'#206040'},
-     {id:'flee',  txt:'FLEE',  color:'#404040'}].forEach(b=>{
-      const btn=document.createElement('button');
-      btn.id='btn-'+b.id; btn.textContent=b.txt;
-      btn.style.cssText=`
-        width:72px; height:46px; background:${b.color}aa; border:1px solid ${b.color};
-        color:#fff; font-size:13px; font-weight:bold; border-radius:8px; cursor:pointer;
-        -webkit-tap-highlight-color:transparent; user-select:none;`;
-      btn.addEventListener('touchstart',e=>{e.preventDefault();onInput(b.id);},{passive:false});
-      btn.addEventListener('mousedown',()=>onInput(b.id));
-      cbDiv.appendChild(btn);
-    });
-    ov.appendChild(cbDiv);
-  },
-
-  setMode(mode){ // 'dungeon' | 'combat' | 'menu' | 'none'
-    const dpad=document.getElementById('dpad');
-    const actions=document.getElementById('action-btns');
-    const combat=document.getElementById('combat-btns');
-    if(dpad)    dpad.style.display=      mode==='dungeon'?'grid':'none';
-    if(actions) actions.style.display=   mode==='dungeon'?'flex':'none';
-    if(combat)  combat.style.display=    mode==='combat'?'flex':'none';
-  },
-
-  // Tap detection on canvas for menu screens
-  addCanvasTap(canvas,cb){
-    const handler=e=>{
-      e.preventDefault();
-      const r=canvas.getBoundingClientRect();
-      const src=e.touches?e.touches[0]:e;
-      const scaleX=canvas.width/r.width, scaleY=canvas.height/r.height;
-      const x=(src.clientX-r.left)*scaleX;
-      const y=(src.clientY-r.top)*scaleY;
-      cb(x,y);
+  init() {
+    const overlay=document.getElementById('overlay');
+    UI.overlay=overlay;
+    const icons={
+      attack:'M4 21l5-5m-5-3 7 7M8 13 18 3l4-1-1 5-10 9',
+      dash:'M2 8h7M1 12h5M4 16h5M11 5l7 7-7 7M17 5l6 7-6 7',
+      skill:'M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z',
+      inv:'M4 20V9q0-4 4-4h8q4 0 4 4v11h-16zM9 5V2h6v3M8 20v-7h8v7'
     };
-    canvas.addEventListener('touchstart',handler,{passive:false});
-    canvas.addEventListener('mousedown',handler);
-    canvas._tapHandler=handler;
-  },
+    overlay.innerHTML='<div id="stick" aria-label="Movement joystick"><i></i><b></b></div>';
+    const pad=overlay.querySelector('#stick');
+    UI.knob=pad.querySelector('b');
+    const drag=e=>{
+      if(UI.stick?.id!==e.pointerId) return;
+      const box=pad.getBoundingClientRect(), r=box.width/2;
+      const x=e.clientX-box.left-r, y=e.clientY-box.top-r;
+      const length=Math.hypot(x,y), max=r*0.59;
+      const scale=length<r*0.12 ? 0 : 1/Math.max(max,length);
+      UI.stick={id:e.pointerId,x:x*scale,y:y*scale};
+      UI.knob.style.transform='translate('+x*scale*max+'px,'+y*scale*max+'px)';
+    };
+    pad.onpointerdown=e=>{
+      if(UI.stick) return;
+      Sound.resume();
+      pad.setPointerCapture(e.pointerId);
+      UI.stick={id:e.pointerId};
+      drag(e);
+    };
+    pad.onpointermove=drag;
+    pad.onpointerup=pad.onpointercancel=pad.onlostpointercapture=e=>{
+      if(UI.stick?.id===e.pointerId) UI.releaseStick();
+    };
 
-  removeCanvasTap(canvas){
-    if(canvas._tapHandler){
-      canvas.removeEventListener('touchstart',canvas._tapHandler);
-      canvas.removeEventListener('mousedown',canvas._tapHandler);
-      canvas._tapHandler=null;
+    for(const [action,label] of Object.entries({attack:'Attack',skill:'Skill',dash:'Dash',inv:'Bag',level:'Upgrade'})) {
+      const btn=document.createElement('button');
+      btn.id='btn-'+action;
+      btn.setAttribute('aria-label',label);
+      btn.innerHTML=(icons[action]?'<svg viewBox="0 0 24 24"><path d="'+icons[action]+'"/></svg>':'')+'<span>'+label+'</span>';
+      overlay.appendChild(btn);
+      btn.onpointerdown=e=>{
+        e.preventDefault();
+        btn.setPointerCapture(e.pointerId);
+        if(action==='attack') UI.attackPointer=e.pointerId;
+        Game.handleInput(action);
+      };
+      btn.onpointerup=btn.onpointercancel=btn.onlostpointercapture=e=>{
+        if(UI.attackPointer===e.pointerId) UI.attackPointer=null;
+      };
     }
+    UI.upgrade=document.getElementById('btn-level');
+    UI.cooldowns=['skill','dash'].map(id=>document.getElementById('btn-'+id));
+    const bindings={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',
+      KeyW:'up',KeyS:'down',KeyA:'left',KeyD:'right',Space:'attack',KeyZ:'skill',
+      ShiftLeft:'dash',ShiftRight:'dash',KeyX:'inv',Escape:'back',KeyL:'level',KeyM:'map'};
+    window.addEventListener('keydown',e=>{
+      const action=bindings[e.code];
+      if(!action || e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault();
+      if(e.repeat) return;
+      UI.keys.add(action);
+      Game.handleInput(action);
+    });
+    window.addEventListener('keyup',e=>UI.keys.delete(bindings[e.code]));
+    window.addEventListener('blur',Game.pause);
+    document.addEventListener('visibilitychange',()=>{ if(document.hidden) Game.pause(); });
+    window.addEventListener('pagehide',Game.saveGame);
+    Game.canvas.onpointerdown=e=>{
+      if(!e.isPrimary) return;
+      const r=Game.canvas.getBoundingClientRect();
+      Game.handleTap((e.clientX-r.left)*Game.canvas.width/r.width,
+        (e.clientY-r.top)*Game.canvas.height/r.height);
+    };
   },
 
-  notify(gs,text,duration=90){
-    gs.notification={text,timer:duration};
+  direction() {
+    if(UI.stick) return UI.stick;
+    const x=Number(UI.keys.has('right'))-Number(UI.keys.has('left'));
+    const y=Number(UI.keys.has('down'))-Number(UI.keys.has('up'));
+    const magnitude=Math.max(1,Math.hypot(x,y));
+    return {x:x/magnitude,y:y/magnitude};
   },
+
+  releaseStick() {
+    UI.stick=null;
+    UI.knob.style.transform='';
+  },
+
+  reset() {
+    UI.keys.clear();
+    UI.releaseStick();
+    UI.attackTap=false;
+    UI.attackPointer=null;
+  },
+
+  sync(p) {
+    UI.upgrade.hidden=!p.pendingPoints;
+    if(p.pendingPoints) UI.upgrade.textContent='Upgrade +'+p.pendingPoints;
+    UI.cooldowns.forEach((btn,i)=>{
+      const left=i?p.dashCd:p.skillCd;
+      const text=left>0 ? (Math.ceil(left*10)/10).toFixed(1)+'s' : i?'Dash':'Skill';
+      if(btn.lastChild.textContent===text) return;
+      btn.lastChild.textContent=text;
+      btn.classList.toggle('cooling',left>0);
+    });
+  },
+
+  notify(gs,text,duration=2) { gs.notification={text,time:duration}; },
 };
