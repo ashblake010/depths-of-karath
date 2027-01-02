@@ -15,11 +15,11 @@ function arena(classId='warrior') {
     },
   });
   const scripts=['data/classes','data/items','data/enemies','data/bosses',
-    'src/sound','src/player','src/dungeon','src/hunts','src/combat','src/ui','src/game'];
+    'src/sound','src/player','src/dungeon','src/hunts','src/rifts','src/combat','src/ui','src/game'];
   for(const file of scripts) {
     vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file+'.js'),'utf8'),context);
   }
-  const api=vm.runInContext('({Game,UI,Combat,Dungeon,Hunts,Player,ENEMIES_DATA,BOSSES_DATA,ITEMS_DATA})',context);
+  const api=vm.runInContext('({Game,UI,Combat,Dungeon,Hunts,Rifts,Player,ENEMIES_DATA,BOSSES_DATA,ITEMS_DATA})',context);
   const {Game,UI,Player}=api;
   UI.sync=()=>{};
   UI.knob={style:{}};
@@ -601,4 +601,172 @@ test('loading an older run does not record a partial time as a new best',()=>{
   gs.meta.classicTime=177;
   Game.finish('victory');
   assert.equal(gs.meta.classicTime,177);
+});
+
+test('a Rift gate is optional, requires proximity and survives reload',()=>{
+  const {gs,Game,frames}=arena();
+  Game.enterFloor(2);
+  const gate=JSON.stringify(gs.gate);
+  frames(90);
+  assert.equal(gs.trial,null);
+  Game.loadGame();
+  assert.equal(JSON.stringify(gs.gate),gate);
+  gs.player.x+=7;
+  Game.handleInput('rift');
+  assert.equal(gs.trial,null);
+  Game.enterFloor(3);
+  assert.equal(gs.gate,null);
+});
+
+test('a saved wave resumes and restores the original floor, route and shots exactly once',()=>{
+  const {gs,Game,frames,Combat,Dungeon}=arena();
+  Game.enterFloor(2);
+  const {x,y}=gs.player;
+  Dungeon.pinAt(gs,gs.gate.x,gs.gate.y);
+  gs.shots.push({x,y,vx:1,vy:0,life:1});
+  const snapshot=()=>JSON.stringify([gs.map.map(r=>Array.from(r)),gs.enemies,gs.items,gs.pin,gs.shots]);
+  const before=snapshot();
+  Game.handleInput('rift');
+  assert.equal(gs.shots.length,0);
+  assert.equal(gs.trial.wave,1);
+  frames(30);
+  Game.pause();
+  const delay=gs.trial.delay;
+  frames(90);
+  Game.loadGame();
+  assert.equal(gs.trial.delay,delay);
+  for(let i=1;i<=3;i++) {
+    frames(74);
+    assert.equal(gs.trial.wave,i);
+    assert.ok(gs.enemies.length>0);
+    if(i===3) {
+      assert.equal(gs.enemies[0].sprite,'knight');
+      Game.saveGame();
+      Game.loadGame();
+    }
+    for(const e of gs.enemies) Combat.damageEnemy(gs,e,e.hp);
+    frames(1);
+  }
+  assert.equal(gs.trial,null);
+  assert.equal(snapshot(),before);
+  assert.deepEqual([gs.player.x,gs.player.y],[x,y]);
+  assert.deepEqual([...gs.player.relics],[2]);
+  Game.loadGame();
+  Game.handleInput('rift');
+  assert.equal(gs.trial,null);
+  assert.equal(gs.gate,null);
+  assert.equal(gs.player.relics.length,1);
+});
+
+test('abandoning a Rift forfeits the relic and keeps dropped gear accessible',()=>{
+  const {gs,Game,Rifts}=arena();
+  Game.enterFloor(6);
+  Game.handleInput('rift');
+  gs.items.push({id:'dropped',x:24,y:25,picked:false});
+  Rifts.leave(gs,false);
+  Game.loadGame();
+  assert.equal(gs.trial,null);
+  assert.equal(gs.gate,null);
+  assert.equal(gs.player.relics.length,0);
+  assert.ok(gs.items.some(it=>it.id==='dropped' && it.x===gs.player.x && it.y===gs.player.y));
+});
+
+test('Ember hits once per foe along the dash, even across a save',()=>{
+  const {gs,Game,enemy,frames,p}=arena();
+  p.relics=[2];
+  enemy(1,0,'orc');
+  enemy(2,0,'orc');
+  Game.handleInput('dash');
+  frames(3);
+  Game.saveGame();
+  Game.loadGame();
+  frames(8);
+  assert.deepEqual([...gs.enemies].map(e=>e.hp),[28,28]);
+});
+
+test('Echo requires a landed finisher, Aegis recharges on simulation time',()=>{
+  const {gs,Combat,enemy,frames,p}=arena();
+  p.relics=[6,9];
+  p.skillCd=3;
+  p.chain=2;
+  Combat.attack(gs,true);
+  assert.equal(p.skillCd,3);
+  enemy(1,0);
+  Combat.attack(gs);
+  assert.equal(p.skillCd,1.75);
+  gs.enemies=[];
+  const hit={atk:12,dmgMult:1};
+  Combat.hitPlayer(gs,null,hit);
+  assert.equal(p.hp,p.maxHp);
+  frames(24);
+  Combat.hitPlayer(gs,null,hit);
+  assert.equal(p.hp,p.maxHp-7);
+  frames(720);
+  Combat.hitPlayer(gs,null,hit);
+  assert.equal(p.hp,p.maxHp-7);
+});
+
+test('Rift Knight locks charge, volley and fracture before impact',()=>{
+  const {gs,Game,Combat,frames}=arena();
+  Game.enterFloor(9);
+  Game.handleInput('rift');
+  gs.trial.spawns=[{sprite:'knight',x:28,y:25}];
+  frames(74);
+  const knight=gs.enemies[0];
+  Combat.prepare(knight,gs.player);
+  assert.ok(knight.windup.length>3);
+  Combat.prepare(knight,gs.player);
+  assert.equal(knight.windup.angles.length,5);
+  Combat.damageEnemy(gs,knight,160);
+  Combat.prepare(knight,gs.player);
+  assert.ok(knight.windup.radius>1.8);
+  gs.player.y+=2;
+  Combat.strike(gs,knight);
+  assert.equal(gs.player.hp,gs.player.maxHp);
+  Combat.prepare(knight,gs.player);
+  Combat.prepare(knight,gs.player);
+  assert.equal(knight.windup.angles.length,7);
+});
+
+test('version five saves load without a gate and can find one on a later floor',()=>{
+  const {Game,gs,storage}=arena();
+  Game.saveGame();
+  const old=JSON.parse(storage.get('dok_save'));
+  old.version=5;
+  delete old.player.relics;
+  delete old.player.dashId;
+  delete old.player.aegisCd;
+  storage.set('dok_save',JSON.stringify(old));
+  Game.loadGame();
+  assert.equal(gs.player.relics.length,0);
+  assert.equal(gs.trial,null);
+  Game.enterFloor(2);
+  assert.ok(gs.gate);
+});
+
+test('crossing a floor or portal preserves held inputs, pausing releases them',()=>{
+  const {Game,UI,gs,Rifts}=arena();
+  UI.stick={id:4,x:1,y:0};
+  UI.attackPointer=5;
+  Game.enterFloor(2);
+  Game.handleInput('rift');
+  assert.equal(gs.trial.wave,1);
+  assert.equal(UI.stick.id,4);
+  assert.equal(UI.attackPointer,5);
+  Rifts.leave(gs,false);
+  assert.equal(UI.stick.id,4);
+  assert.equal(UI.attackPointer,5);
+  Game.pause();
+  assert.equal(UI.stick,null);
+  assert.equal(UI.attackPointer,null);
+});
+
+test('all classes can clear three Rifts and three Wardens on a single Veteran run',()=>{
+  const {simulate}=require('./run-simulation.cjs');
+  for(const key of ['warrior','rogue','mage']) {
+    const result=simulate(key,1,true,true,true,true);
+    assert.equal(result.scene,'victory',key);
+    assert.equal(result.relics,3);
+    assert.equal(result.wisp,3);
+  }
 });

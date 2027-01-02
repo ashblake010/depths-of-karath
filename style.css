@@ -5,44 +5,74 @@ body {background:radial-gradient(ellipse,#1e1930,#06050c 80%)}
 #gc {display:block; background:#080812; box-shadow:0 0 72px #0009}
 #overlay {position:absolute; pointer-events:none; --size:clamp(118px,min(36vw,19vh),152px)}
 #stick,button {pointer-events:auto; position:absolute; cursor:pointer; touch-action:none}
-#stick {bottom:20px; left:4%; width:var(--size); height:var(--size); border-radius:50%;
-  background:radial-gradient(#37334b,#171725 65%,#2a263c 66%,#171725 69%);
-  border:1px solid #655d79; box-shadow:0 5px 0 #070611, inset 0 0 24px #090814}
-#stick i,#stick i:after {position:absolute; inset:8%; background:linear-gradient(90deg,transparent 49%,#6e6579 49% 51%,transparent 51%)}
+
+#stick {
+  bottom:20px; left:4%; width:var(--size); height:var(--size); border-radius:50%;
+  background:radial-gradient(#070918 15%,#26233c 56%,#16132b 57% 62%,#8f674c 63%,#1f1829 65%,#0f1018 70%);
+  border:2px solid #c69961;
+  box-shadow:0 4px 0 #05050e,0 8px 16px #0009,inset 0 2px 7px #ffdd9838;
+}
+#stick i,#stick i:after {position:absolute; inset:12%; background:linear-gradient(90deg,transparent 49%,#6e6579 49% 51%,transparent 51%)}
+#stick i {opacity:.65}
 #stick i:after {content:''; inset:0; transform:rotate(90deg)}
-#stick b {position:absolute; inset:29%; border-radius:50%; background:linear-gradient(#6f6581,#302d45);
-  border:2px solid #a699b6; box-shadow:0 4px 0 #191626,0 5px 14px #0008}
-button {background:linear-gradient(#332d44,#1f1c32); color:#ede5f6; border:1px solid #877997;
+#stick b {
+  position:absolute; inset:29%; border-radius:50%;
+  background:radial-gradient(circle at 42% 24%,#656489,#3b3656 44%,#18152b 73%);
+  border:2px solid #e3b977; box-shadow:0 4px 0 #15101c,0 6px 14px #000b,inset 0 0 0 3px #08071180
+}
+#stick b:after {
+  content:''; position:absolute; inset:29%; transform:rotate(45deg); border:2px solid #d2ad76;
+  background:radial-gradient(#9fffea,#24748b 55%,#122030 60%);
+}
+
+button {
+  background:linear-gradient(#332d44,#1f1c32); color:#ede5f6; border:2px solid #877997;
   display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
   font:700 11px monospace; text-transform:uppercase; letter-spacing:.5px;
-  width:calc(var(--size)*.45); height:calc(var(--size)*.45); border-radius:50%; box-shadow:0 4px 0 #110e1d, inset 0 0 0 3px #120f1f88}
+  width:calc(var(--size)*.45); height:calc(var(--size)*.45); border-radius:50%;
+  text-shadow:0 1px 3px #070414;
+  box-shadow:0 3px 0 #070610,0 6px 10px #0009,inset 0 0 0 2px #0b0a179c,inset 0 4px 9px #fff5ae40;
+}
 button[hidden] {display:none}
 button:active {transform:translateY(3px); filter:brightness(1.4)}
-button.cooling {filter:saturate(.35); color:#c2bace; background:#191626}
-svg {width:36%; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
-#btn-attack {bottom:20px; right:4%; width:calc(var(--size)*.6); height:calc(var(--size)*.6); color:#fff0cb; border-color:#ffbe73; background:linear-gradient(#ad5138,#682431)}
-#btn-skill {bottom:calc(22px + var(--size)*.64); right:6%; color:#e9dafe; background:linear-gradient(#65428c,#382759); border-color:#bc91ed}
-#btn-dash {bottom:calc(20px + var(--size)*.23); right:calc(5% + var(--size)*.63); color:#aff6ff; border-color:#61a2bc; background:linear-gradient(#24516b,#19263c)}
-#btn-inv {right:10px; top:12px; width:48px; height:48px; border-radius:10px}
+#overlay button.cooling {background:conic-gradient(#211b32 var(--left),#42626a 0);color:white;filter:saturate(.35)}
+button svg {filter:drop-shadow(0 2px 2px #09091cb3); width:40%; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+#btn-attack {
+  bottom:20px; right:4%; width:calc(var(--size)*.6); height:calc(var(--size)*.6);
+  background:radial-gradient(ellipse at 48% 24%,#ec643e,#942439 50%,#430c27 80%);
+  color:#fff0cb; border-color:#ffcc7a;
+}
+#btn-attack.charged {
+  border-color:#ffe88b; color:#fff5bd; background:linear-gradient(#bf702a,#7a3418);
+  box-shadow:0 0 18px #ff9c42bf, inset 0 0 0 3px #87361b;
+}
+#btn-skill {
+  bottom:calc(22px + var(--size)*.64); right:6%; color:#e9dafe; border-color:#bc91ed;
+  background:radial-gradient(ellipse at 48% 24%,#9959e5,#54238c 55%,#230e47 78%)
+}
+#btn-dash {
+  bottom:calc(20px + var(--size)*.23); right:calc(5% + var(--size)*.63); color:#aff6ff; border-color:#61a2bc;
+  background:radial-gradient(ellipse at 48% 24%,#309bb6,#145276 48%,#0c1b3a 77%)
+}
+#btn-heal {
+  width:calc(var(--size)*.39); height:calc(var(--size)*.39);
+  right:calc(5% + var(--size)*.59); bottom:calc(22px + var(--size)*.72);
+  background:radial-gradient(ellipse at 48% 24%,#35a773,#1a5c46 55%,#0a232a 80%);
+  border-color:#7ad5a0; color:#c5ffde;
+}
+#btn-heal.empty {filter:grayscale(1); opacity:.55}
+#btn-inv {right:10px; top:12px; width:48px; height:48px; border-radius:10px; border-color:#c59b63; color:#ffe8be}
 #btn-level {top:80px; left:10px; height:38px; width:96px; color:#ffe1a3; border-color:#e6af5e; border-radius:6px}
+#btn-rift {
+  left:10px; top:81px; width:114px; height:40px; border-radius:8px;
+  color:#fff0ff; border-color:#dba0ff; background:linear-gradient(#722e95,#361854);
+}
+#btn-level:not([hidden]) + #btn-rift {left:114px}
 @media(max-height:520px) {
   #overlay {--size:110px}
   #stick {left:12px; bottom:10px}
   #btn-attack {bottom:10px; right:12px}
   #btn-skill {bottom:88px; right:16px}
   #btn-dash {right:90px; bottom:29px}
-}
-#btn-attack.charged {
-  border-color:#ffe88b; color:#fff5bd;
-  background:linear-gradient(#bf702a,#7a3418);
-  box-shadow:0 0 15px #ffaf4999,inset 0 0 0 3px #773916;
-}
-#btn-heal {
-  width:calc(var(--size)*.39); height:calc(var(--size)*.39);
-  right:calc(5% + var(--size)*.59); bottom:calc(22px + var(--size)*.72);
-  background:linear-gradient(#2f654e,#19362f); border-color:#7ad5a0; color:#c5ffde;
-}
-#btn-heal.empty {filter:grayscale(1); opacity:.55}
-@media(max-height:520px) {
   #btn-heal {bottom:90px; right:86px}
 }

@@ -35,7 +35,7 @@ const Combat = {
         UI.notify(gs,'Level '+gs.player.level+'  ·  Upgrade when ready');
       }
       if(e.isWarden) Hunts.reward(gs);
-      else if(e.isBoss) UI.notify(gs,'Boss defeated  ·  Stairs unlocked');
+      else if(e.isBoss && !gs.trial) UI.notify(gs,'Boss defeated  ·  Portal unlocked');
       else if(!levels.length) UI.notify(gs,e.name+'  ·  +'+e.xp+' XP',1.1);
     } else if(e.isBoss && !e.inPhase2 && e.hp<=e.maxHp*0.5) {
       e.inPhase2=true;
@@ -75,6 +75,10 @@ const Combat = {
     p.swing=0.14;
     p.swingAngle=angle;
     const hasWisp=p.wispRank>0;
+    if(finisher && p.relics?.includes(6)) {
+      p.skillCd=Math.max(0,p.skillCd-1.25);
+      Combat.fx(gs,p,'ring','#d39eff',1.4,0.22);
+    }
     if(finisher) Combat.fx(gs,p,'sparks',color,0.86);
 
     for(const e of targets) {
@@ -199,6 +203,7 @@ const Combat = {
 
   // Lock aim before the damage window. The renderer uses this same geometry.
   prepare(e,p) {
+    if(e.sprite==='knight') { Rifts.prepare(e,p); return; }
     let skill={name:e.name,dmgMult:1,effect:e.effect};
     if(e.isBoss) {
       const choices=e.skills.filter(s=>!s.phase2 || e.inPhase2);
@@ -275,6 +280,13 @@ const Combat = {
     const p=gs.player;
     if(p.guard>0) { Combat.label(gs,p,'BLOCK','#7af6ff'); return; }
     if(p.invulnerable>0) return;
+    if(p.relics?.includes(9) && !p.aegisCd) {
+      p.aegisCd=12;
+      p.invulnerable=0.3;
+      Combat.fx(gs,p,'ring','#d5a2ff',1.8);
+      Combat.label(gs,p,'AEGIS','#d5a2ff');
+      return;
+    }
     const defense=hit.ignoreArmor ? 0 : Player.getEffectiveDef(p);
     let dmg=Math.max(1,Math.floor(hit.atk*hit.dmgMult)-defense);
     if(['drain','lifedrain'].includes(hit.effect)) {
@@ -338,7 +350,7 @@ const Combat = {
       e.rush=null;
       return;
     }
-    Combat.fx(gs,e,'trail','#ff7051',0.29,0.12);
+    Combat.fx(gs,e,'trail','#ff7051',0.29,0.12,{angle:r.angle});
     e.x=x; e.y=y;
     r.remaining-=step;
     if(r.remaining<=0) e.rush=null;

@@ -13,16 +13,21 @@ const Atlas = {
     Renderer.clear('#0d0c16');
     Renderer.glow(mid,h/2,size*0.94,'#30273f');
     Renderer.text('FLOOR '+gs.floor+'   /   PAUSED',mid,top-48,11,'#ddbc86','center');
-    Renderer.heading(Dungeon.theme(gs.floor).name,mid,top-16,24);
+    Renderer.heading(gs.trial?Rifts.trials[gs.floor].name+' Rift':Dungeon.theme(gs.floor).name,mid,top-16,24);
     Atlas.grid(gs,left,top,size,true);
-    const keys=[['You','#94eaff'],['Foes','#ff9066'],['Stairs','#ffd076'],['Warden','#74ffd3']];
+    const keys=[['You','#94eaff'],['Foes','#ff9066']];
+    if(!gs.trial) keys.push(['Exit','#ffd076']);
+    if(gs.gate) keys.push(['Rift','#db89ff']);
+    if(gs.shrine && !gs.shrine.cleared) keys.push(['Warden','#74ffd3']);
     keys.forEach(([name,color],i)=>{
-      const x=mid+(i-1.5)*Math.min(82,w/4.4);
+      const x=mid+(i-(keys.length-1)/2)*Math.min(82,w/4.4);
       Renderer.text(name,x,bottom+20,12,color,'center');
     });
     const shrine=gs.shrine;
-    let info=gs.player.wispRank ? 'Wisp rank '+gs.player.wispRank+' / 3' : 'The gold stairs lead down';
+    let info=gs.player.wispRank ? 'Wisp rank '+gs.player.wispRank+' / 3' : 'The gold portal leads down';
     if(shrine && !shrine.cleared) info='Optional hunt  ·  '+shrine.name;
+    if(gs.gate) info='Violet gate  ·  Tap Enter Rift nearby';
+    if(gs.trial) info='Wave '+gs.trial.wave+' / 3  ·  Bag to abandon';
     Renderer.text(info,mid,bottom+44,12,'#a4e6da','center');
     const help=shrine && !shrine.cleared?'Tap the diamond to track the Warden':'Tap a known path to mark a route';
     Renderer.text(gs.ui.mapHint || help,mid,bottom+64,12,'#e5dcea','center');
@@ -81,6 +86,7 @@ const Atlas = {
       ctx.stroke();
       if(!gs.pin.hunt) marker(gs.pin,full?4:1.5,'#ffe9bd','diamond');
     }
+    if(gs.gate) marker(gs.gate,full?5:1.8,'#db89ff','diamond');
     if(exit) marker(exit,full?5:2,'#ffca6d');
     if(full) {
       for(const item of gs.items) {
