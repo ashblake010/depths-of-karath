@@ -8,6 +8,7 @@ const UI = {
       attack:'M4 21l5-5m-5-3 7 7M8 13 18 3l4-1-1 5-10 9',
       dash:'M2 8h7M1 12h5M4 16h5M11 5l7 7-7 7M17 5l6 7-6 7',
       skill:'M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z',
+      heal:'M8 2h8M10 2v6l-5 6v6l2 2h10l2-2v-6l-5-6V2M9 15h6m-3-3v6',
       inv:'M4 20V9q0-4 4-4h8q4 0 4 4v11h-16zM9 5V2h6v3M8 20v-7h8v7'
     };
     overlay.innerHTML='<div id="stick" aria-label="Movement joystick"><i></i><b></b></div>';
@@ -34,7 +35,7 @@ const UI = {
       if(UI.stick?.id===e.pointerId) UI.releaseStick();
     };
 
-    for(const [action,label] of Object.entries({attack:'Attack',skill:'Skill',dash:'Dash',inv:'Bag',level:'Upgrade'})) {
+    for(const [action,label] of Object.entries({attack:'Attack',skill:'Skill',dash:'Dash',heal:'Heal',inv:'Bag',level:'Upgrade'})) {
       const btn=document.createElement('button');
       btn.id='btn-'+action;
       btn.setAttribute('aria-label',label);
@@ -63,11 +64,12 @@ const UI = {
       };
     }
     UI.attack=document.getElementById('btn-attack');
+    UI.heal=document.getElementById('btn-heal');
     UI.upgrade=document.getElementById('btn-level');
     UI.cooldowns=['skill','dash'].map(id=>document.getElementById('btn-'+id));
     const bindings={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',
       KeyW:'up',KeyS:'down',KeyA:'left',KeyD:'right',Space:'attack',KeyZ:'skill',
-      ShiftLeft:'dash',ShiftRight:'dash',KeyX:'inv',Escape:'back',KeyL:'level',KeyM:'map'};
+      ShiftLeft:'dash',ShiftRight:'dash',KeyX:'inv',Escape:'back',KeyL:'level',KeyM:'map',KeyQ:'heal'};
     window.addEventListener('keydown',e=>{
       const action=bindings[e.code];
       if(!action || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -109,6 +111,14 @@ const UI = {
   },
 
   sync(p) {
+    let potions=0;
+    for(const item of p.inventory) if(Player.healing(item)) potions++;
+    if(UI.potions!==potions) {
+      UI.potions=potions;
+      UI.heal.lastChild.textContent='×'+potions;
+      UI.heal.classList.toggle('empty',potions===0);
+      UI.heal.setAttribute('aria-label','Heal ('+potions+' potions)');
+    }
     const ready=p.chain===2;
     if(ready!==UI.finisher) {
       UI.finisher=ready;
